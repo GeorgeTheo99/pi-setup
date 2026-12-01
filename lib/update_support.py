@@ -201,6 +201,8 @@ def service_environment(data):
         names.append("omlx")
     for name in names:
         saved = data.get("services", {}).get(name)
+        if saved is None and name in data.get("unavailable", []):
+            continue  # Skipped without repository access: no service installed yet.
         if not isinstance(saved, dict) or not isinstance(saved.get("path"), str):
             raise RuntimeError(f"No saved ownership for {name}; rerun setup to establish it")
         current = read_service(Path(saved["path"]), name)

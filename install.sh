@@ -172,8 +172,82 @@ wants_module() {
   return 1
 }
 
+# browser-worker's repository is private. Reach it without git's own credential
+# prompts: git's terminal prompt, askpass programs, Git Credential Manager's UI
+# and SSH passphrase/host-key questions fail instead of asking. Configured
+# credential helpers (osxkeychain, gh, store) and keys already loaded in an SSH
+# agent are still used, so machines with access install it normally. A custom
+# GIT_SSH_COMMAND, GIT_SSH or core.sshCommand (including one set in an existing
+# checkout, when called as `git_noninteractive -C <checkout> ...`) is respected
+# as configured.
+git_noninteractive() {
+  local -a config=(git)
+  [ "${1:-}" != -C ] || config+=(-C "$2")
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$("${config[@]}" config --get core.sshCommand 2>/dev/null)" ]; then
+    GIT_SSH_COMMAND='ssh -o BatchMode=yes' LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' \
+      SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never git "$@"
+  else
+    LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never git "$@"
+  fi
+}
+
+# git's (LC_ALL=C) answers when these credentials cannot read a repository, one
+# per line. Over HTTPS GitHub answers 401 (no credentials with prompts disabled,
+# or rejected ones), 403 for a denied account, or 404 for a private repository
+# it will not reveal; over SSH "Repository not found" or "Permission denied
+# (publickey)". DNS, connection, TLS, proxy, host-key, rate-limit and server
+# errors do not match and still fail.
+ACCESS_DENIED="^fatal: could not read (Username|Password) for |^fatal: Authentication failed for "
+ACCESS_DENIED+="|^fatal: unable to access '[^']*': The requested URL returned error: 403\$"
+ACCESS_DENIED+="|^(remote|ERROR): Repository not found|^fatal: repository '[^']*' not found\$"
+ACCESS_DENIED+="|^[^ ]+: Permission denied \\(publickey|^remote: Permission to [^ ]+ denied to "
+ACCESS_REASON=""
+
+# Returns 1 only when git says these credentials cannot read the repository
+# (from <dir>'s origin with its repo-local configuration when <dir> is given).
+# Success and every other failure return 0: the real clone/fetch then runs
+# and fails loudly exactly as before. ls-remote never touches the disk.
+# ACCESS_REASON is git's one-line cause: its remote: line, else the line that
+# matched, else its fatal: line.
+repository_readable() {
+  local repo="$1" dir="${2:-}" output
+  if [ -n "$dir" ]; then
+    output="$(git_noninteractive -C "$dir" ls-remote -q origin HEAD 2>&1 >/dev/null)" && return 0
+  else
+    output="$(git_noninteractive ls-remote -q -- "$repo" HEAD 2>&1 >/dev/null)" && return 0
+  fi
+  # A rate-limited or abuse-flagged 403 is not a lack of access.
+  if grep -Eiq 'rate limit|abuse' <<<"$output" || ! grep -Eq "$ACCESS_DENIED" <<<"$output"; then return 0; fi
+  local reason
+  reason="$(grep -m1 '^remote:' <<<"$output" || grep -m1 -E "$ACCESS_DENIED" <<<"$output" \
+    || grep -m1 '^fatal:' <<<"$output" || true)"
+  # One trimmed line; never show URL credentials (git does not print them here).
+  while [[ "$reason" =~ ^(.*://)[^/@[:space:]]*@(.*)$ ]]; do
+    reason="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  done
+  reason="${reason//[^[:print:]]/}"  # no terminal control from the server's text
+  reason="${reason#"${reason%%[![:space:]]*}"}"
+  ACCESS_REASON="${reason%"${reason##*[![:space:]]}"}"
+  return 1
+}
+
+# A module's revision (empty if none) in a receipt revision map passed as JSON
+# in environment variable <var>: PI_SETUP_INSTALLED_REVISIONS (this run's
+# unchanged-skip baseline) or PI_SETUP_RECORDED_REVISIONS (last successful install).
+receipt_revision() {
+  python3 - "$1" "$2" <<'PY'
+import json, os, sys
+print(json.loads(os.environ.get(sys.argv[1]) or '{}').get(sys.argv[2], ''))
+PY
+}
+
+# Sets CHECKOUT_STATE: ready, or for a private repository without access,
+# unavailable (nothing cloned) or kept (existing checkout left untouched).
 checkout_repo() {
-  local repo="$1" dest="$2" ref="$3" fresh=0 top origin target branch='' head current status
+  local repo="$1" dest="$2" ref="$3" private="${4:-0}" fresh=0 top origin target branch='' head current status
+  local -a git_remote=(git)
+  [ "$private" -eq 0 ] || git_remote=(git_noninteractive)
+  CHECKOUT_STATE=ready ACCESS_REASON=""
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     top="$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null)" || die "$dest is not a Git worktree"
     [ "$(cd "$dest" && pwd -P)" = "$(cd "$top" && pwd -P)" ] || die "$dest is not a repository root"
@@ -182,12 +256,23 @@ checkout_repo() {
     status="$(git -C "$dest" status --porcelain --untracked-files=all)" || die "$dest worktree status check failed"
     [ -z "$status" ] || die "$dest has local changes; commit/stash them before installing"
     if [ "$UPDATE" -eq 1 ]; then
+      if [ "$private" -eq 1 ] && ! repository_readable "$repo" "$dest"; then
+        # Keep only upstream code as installed; unpushed local commits stay loud.
+        [ -n "$(git -C "$dest" for-each-ref --contains HEAD --format='%(refname)' refs/remotes/ refs/tags/)" ] \
+          || die "$dest has local commits not on its remote, which this machine cannot access; reconcile manually"
+        CHECKOUT_STATE=kept
+        return 0
+      fi
       detail "Fetching $(basename "$dest")..."
-      git -C "$dest" fetch -q --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' || die "$dest fetch failed; installer not run"
+      "${git_remote[@]}" -C "$dest" fetch -q --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' || die "$dest fetch failed; installer not run"
     fi
   else
+    if [ "$private" -eq 1 ] && ! repository_readable "$repo"; then
+      CHECKOUT_STATE=unavailable
+      return 0
+    fi
     log "Cloning $(basename "$dest")..."
-    git clone -q -- "$repo" "$dest" || die "$dest clone failed"
+    "${git_remote[@]}" clone -q -- "$repo" "$dest" || die "$dest clone failed"
     fresh=1
   fi
 
@@ -242,16 +327,42 @@ checkout_repo() {
 
 install_module() {
   local name="$1" repo="$2" ref="$3"
-  local dest="$CODE_ROOT/$name"
-  checkout_repo "$repo" "$dest" "$ref"
+  local dest="$CODE_ROOT/$name" private=0
+  [ "$name" != browser-worker ] || private=1
+  checkout_repo "$repo" "$dest" "$ref" "$private"
+  local reason=""
+  [ -z "$ACCESS_REASON" ] || reason=" (git: $ACCESS_REASON)"
+  if [ "$CHECKOUT_STATE" = unavailable ]; then
+    warn "browser-worker is private and this machine has no access to it; skipped. browser_fetch/browser_inspect won't be available; web_search/web_fetch are separate. Run \`pi-shared setup --without-browser\` to stop trying.$reason"
+    # Tell pi-shared, so its receipt, status and teardown agree with this run.
+    [ -z "${PI_SETUP_UNAVAILABLE_FILE:-}" ] || printf '%s\n' "$name" >>"$PI_SETUP_UNAVAILABLE_FILE"
+    DOCTOR_ARGS+=(--unavailable "$name")
+    return 0
+  elif [ "$CHECKOUT_STATE" = kept ]; then
+    local head recorded installed
+    head="$(git -C "$dest" rev-parse HEAD)" || die "$dest has no HEAD"
+    recorded="$(receipt_revision PI_SETUP_RECORDED_REVISIONS "$name")" || die "Invalid recorded revision receipt"
+    # Only the last successfully installed revision may be reported as kept.
+    [ -n "$recorded" ] \
+      || die "$dest is at ${head:0:7}, which has no recorded successful installation, and its private repository is not accessible from this machine; reconcile manually"
+    [ "$recorded" = "$head" ] \
+      || die "$dest is at ${head:0:7}, not the installed ${recorded:0:7}, and its private repository is not accessible from this machine; reconcile manually"
+    # Keep the installed version working: no checkout change, reinstall or restart.
+    warn "browser-worker's private repository is not accessible from this machine; kept the installed version ${head:0:7} without updating it.$reason"
+    if [ "$UPDATE_CHANGED" -eq 1 ]; then
+      installed="$(receipt_revision PI_SETUP_INSTALLED_REVISIONS "$name")" || die "Invalid installed revision receipt"
+      # pi-shared clears this baseline to force a reinstall (changed runtime or a failed earlier update).
+      [ -n "$installed" ] || warn "browser-worker also needed a reinstall (changed runtime or a failed earlier update) that did not happen; it may not work until an update with access succeeds."
+    fi
+    # Tell pi-shared, so its update summary, receipt and status show the missed update.
+    [ -z "${PI_SETUP_UNAVAILABLE_FILE:-}" ] || printf 'kept %s\n' "$name" >>"$PI_SETUP_UNAVAILABLE_FILE"
+    DOCTOR_ARGS+=(--module "$name")
+    return 0
+  fi
   [ -x "$dest/install.sh" ] || die "$name has no executable install.sh; installation incomplete"
   if [ "$UPDATE_CHANGED" -eq 1 ] && [ "$name" != pi-shared ]; then
     local installed revision
-    installed="$(python3 - "$name" <<'PY'
-import json, os, sys
-print(json.loads(os.environ.get('PI_SETUP_INSTALLED_REVISIONS', '{}')).get(sys.argv[1], ''))
-PY
-)" || die "Invalid installed revision receipt"
+    installed="$(receipt_revision PI_SETUP_INSTALLED_REVISIONS "$name")" || die "Invalid installed revision receipt"
     revision="$(git -C "$dest" rev-parse HEAD)"
     if [ "$installed" = "$revision" ]; then
       detail "$name unchanged since successful installation; not restarting"
