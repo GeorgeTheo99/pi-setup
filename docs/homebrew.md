@@ -109,7 +109,9 @@ arrow-key menus for unspecified model access, browser, Omnigent, recovery, and
 search choices. Space toggles model-access additions in one checklist; Enter
 advances, Escape cancels. Explicit flags skip their questions. Reruns preserve
 owned services; they are not an uninstall workflow. Defaults remain unchanged.
-Browser rows below describe defaults, not mandatory installs. Package 0.1.16
+Browser rows below describe defaults, not mandatory installs. browser-worker's
+repository is private: it is installed when this machine has access to it, and
+otherwise skipped with a warning while the rest of setup completes. Package 0.1.16
 used the typed questionnaire; update to 0.1.17 or newer for this flow.
 
 | Choice | What setup selects | What still requires user configuration |
@@ -133,7 +135,11 @@ pi-shared setup --mode cloud --with-omnigent --plan
 pi-shared setup --mode cloud --with-omnigent
 ```
 
-`--without-browser` omits browser-worker and its Chromium download. This does
+`--without-browser` omits browser-worker and its Chromium download. Without
+access to browser-worker's private repository, setup skips it with a warning
+(Git's own credential prompts are disabled) and keeps it selected: a later
+`setup` or `update` installs it once access exists, and `status` reports it as
+skipped; `setup --without-browser` then deselects it. This does
 not install the separate private `app_*` browser binaries: those are an optional
 Pi browser-capture prerequisite. Other optional features, such as PowerPoint
 preview (LibreOffice and Poppler), remain separately installed.
@@ -262,7 +268,8 @@ catalog discovery (`GET <base-path>/v1/models/canonical`), not inference. The sh
 `pi-gateway connect` helper configures the existing managed CLI/model outputs
 after bootstrap, respecting `PI_SHARED_CLI_OUT`. No local model-gateway/oMLX is
 installed or started; no remote service operations or federation are performed.
-Browser-worker remains selected unless `--without-browser` is given.
+Browser-worker remains selected unless `--without-browser` is given (installed
+when this machine has access to its private repository, otherwise skipped with a warning).
 
 A failed connection leaves the receipt incomplete. Rerun setup in
 `existing-gateway` mode to retry or explicitly refresh the catalog; saved

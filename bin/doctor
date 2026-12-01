@@ -33,6 +33,7 @@ class Doctor:
         self.failed = 0
         self.passed = 0
         self.skipped = []
+        self.unavailable = []
         self.notes = []
         self.verbose = report.verbose()
         self.output = ""
@@ -73,6 +74,8 @@ class Doctor:
 
     def summary(self):
         skipped = f"; not selected: {', '.join(self.skipped)}" if self.skipped else ""
+        if self.unavailable:
+            skipped += f"; skipped (no repository access): {', '.join(self.unavailable)}"
         if self.failed:
             report.line("fail", f"{self.failed} check(s) failed, {self.passed} passed{skipped}")
         else:
@@ -128,6 +131,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", action="append", default=[], metavar="NAME")
     parser.add_argument("--overlay", action="append", default=[], metavar="DIRECTORY")
+    parser.add_argument("--unavailable", action="append", default=[], choices=["browser-worker"],
+                        help="Selected, but skipped because its private repository is not accessible from this machine")
+    parser.add_argument("--not-updated", action="append", default=[], choices=["browser-worker"],
+                        help="Installed, but its last update was skipped because its private repository is not accessible")
     parser.add_argument("--smoke-model", metavar="ALIAS")
     parser.add_argument("--require-catalog", action="store_true",
                         help="Require generated launchers/model profile even on a fresh direct-provider setup")
@@ -289,9 +296,16 @@ def main():
     elif gateway_selected and not cli_selected:
         doctor.warn("Generated model catalog not selected; direct Pi provider configuration remains available")
 
-    if not selected("browser-worker"):
+    if "browser-worker" in args.unavailable and not (root / "browser-worker").is_dir():
+        doctor.unavailable.append("browser-worker")
+        doctor.warn("browser-worker skipped: its private repository is not accessible from this machine; "
+                    "browser_fetch/browser_inspect unavailable (web_search/web_fetch are separate)")
+    elif not selected("browser-worker") and "browser-worker" not in args.unavailable:
         doctor.skip("browser-worker")
     else:
+        if "browser-worker" in args.not_updated:
+            doctor.warn("browser-worker not updated: its private repository is not accessible from this machine; "
+                        "the installed version keeps running")
         browser = shared / "bin/pi-browser-check"
         worker_root = root / "browser-worker"
         worker = worker_root / "scripts/browser-worker"

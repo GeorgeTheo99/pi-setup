@@ -448,3 +448,39 @@ def test_pi_jobs_uses_its_read_only_verifier(tmp_path, rc):
     else:
         assert result.returncode == 1
         assert "pi-jobs verification failed" in result.stdout
+
+
+def test_worker_skipped_for_repository_access_is_a_warning_not_a_failure(tmp_path):
+    env, helpers = fixture(tmp_path)
+    (helpers / "pi-browser-check").write_text('print("SHOULD_NOT_PROBE"); raise SystemExit(9)\n')
+    result = run(env, "--module", "pi-shared", "--unavailable", "browser-worker")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "browser-worker skipped: its private repository is not accessible from this machine" in result.stdout
+    assert "selected but missing" not in result.stdout and "SHOULD_NOT_PROBE" not in result.stdout
+    assert "skipped (no repository access): browser-worker" in result.stdout
+
+
+def test_unavailable_worker_that_is_now_present_gets_its_normal_checks(tmp_path):
+    env, helpers = fixture(tmp_path)
+    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
+    executable(worker / "scripts/browser-worker", 'echo WORKER_VERIFY; exit 9')
+    (helpers / "pi-browser-check").write_text('print("READY")\n')
+    result = run(env, "--module", "pi-shared", "--unavailable", "browser-worker")
+    assert result.returncode == 1 and "WORKER_VERIFY" in result.stdout
+    assert "no repository access" not in result.stdout
+
+
+def test_only_private_modules_can_be_unavailable(tmp_path):
+    env, _ = fixture(tmp_path)
+    result = run(env, "--unavailable", "pi-shared")
+    assert result.returncode == 2 and "invalid choice" in result.stderr
+
+
+def test_worker_kept_without_access_is_repeated_as_a_warning_with_normal_checks(tmp_path):
+    env, helpers = fixture(tmp_path)
+    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
+    executable(worker / "scripts/browser-worker", 'echo WORKER_VERIFY; exit 9')
+    (helpers / "pi-browser-check").write_text('print("READY")\n')
+    result = run(env, "--module", "pi-shared", "--module", "browser-worker", "--not-updated", "browser-worker")
+    assert "browser-worker not updated: its private repository is not accessible from this machine" in result.stdout
+    assert "WORKER_VERIFY" in result.stdout  # still checked, not skipped

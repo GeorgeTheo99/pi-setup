@@ -44,6 +44,12 @@ MANAGED_JOBS = ("This Mac runs a setup-managed pi-jobs server; keep --pi-jobs lo
 OMLX_FORMULA = "jundot/omlx/omlx"
 OMLX_GUIDE = "https://github.com/jundot/omlx#installation"
 VERBOSE_HELP = "Show full installer, Homebrew and check output (default: one line per stage; failures always show details)"
+# Modules whose repository is private: install.sh skips them with a warning
+# when this machine cannot read them, and they stay selected for a later run.
+# An installed one is kept at its installed version instead ("not_updated").
+PRIVATE_MODULES = {"browser-worker"}
+UNAVAILABLE_ENV = "PI_SETUP_UNAVAILABLE_FILE"
+NO_ACCESS = ("unavailable", "not_updated")  # receipt keys, in install.sh report order
 
 
 def run(args, *, env=None, quiet=False):
@@ -60,13 +66,15 @@ def run(args, *, env=None, quiet=False):
         raise subprocess.CalledProcessError(result.returncode, result.args)
 
 
-def module_rows(modules, before, after, unchanged=()):
+def module_rows(modules, before, after, unchanged=(), unavailable=(), not_updated=()):
     """Summarize module revisions: name, short revision change, result."""
     rows = []
     for name in modules:
         old, new = before.get(name, ""), after.get(name, "")
         change = f"{old[:7]} {report.arrow()} {new[:7]}" if old and new and old != new else (new or old)[:7] or "-"
-        result = ("unchanged; not restarted" if name in unchanged else "installed" if not old
+        result = ("skipped: private repository not accessible" if name in unavailable and not new
+                  else "not updated: private repository not accessible" if name in not_updated
+                  else "unchanged; not restarted" if name in unchanged else "installed" if not old
                   else "reinstalled" if old == new else "updated")
         rows.append((name, change, result))
     return rows
@@ -196,6 +204,53 @@ def write_state(value):
             os.unlink(name)
 
 
+def set_no_access(state, key, names):
+    """Record selected private modules under key; never write an empty list."""
+    names = [m for m in state["modules"] if m in PRIVATE_MODULES and m in names]
+    if names:
+        state[key] = names
+    else:
+        state.pop(key, None)
+
+
+def run_installer(command, env, state):
+    """Run install.sh; record selected private modules it skipped ("<name>") or
+    kept at their installed version ("kept <name>") for lack of access."""
+    fd, path = tempfile.mkstemp(prefix="pi-setup-unavailable-")
+    os.close(fd)
+    succeeded = False
+    try:
+        run(command, env={**env, UNAVAILABLE_ENV: path})
+        succeeded = True
+    finally:
+        reported = {key: set() for key in NO_ACCESS}
+        try:
+            for line in Path(path).read_text().splitlines():
+                words = line.split()
+                if len(words) == 1:
+                    reported["unavailable"].add(words[0])
+                elif len(words) == 2 and words[0] == "kept":
+                    reported["not_updated"].add(words[1])
+            os.unlink(path)
+        except FileNotFoundError:  # e.g. a TMPDIR cleaner
+            pass
+        # A failed run may stop before reaching a module, and only an update
+        # contacts the repository of an existing checkout: keep the last status
+        # of modules this run did not report.
+        if not succeeded:
+            carried = NO_ACCESS
+        elif {"--update", "--update-changed"} & set(map(str, command)):
+            carried = ()
+        else:
+            carried = ("not_updated",)
+        seen = set().union(*reported.values())
+        for key in carried:
+            reported[key] |= set(state.get(key, [])) - seen
+        reported["unavailable"] -= reported["not_updated"]  # never both (read_state rejects it)
+        for key in NO_ACCESS:
+            set_no_access(state, key, reported[key])
+
+
 def next_steps(args, code_root):
     steps = StringIO()
     with redirect_stdout(steps):
@@ -271,12 +326,15 @@ def collect_components(args, previous, interactive):
               and previous.get("mode") == "existing-gateway")
     interactive = interactive and not remote
     if args.without_browser is None:
-        if previous and "browser-worker" in previous["modules"]:
+        if previous and "browser-worker" in previous.get("unavailable", []):
+            print("Browser: browser-worker stays selected; it installs once this machine can access its private repository.")
+            args.without_browser = False
+        elif previous and "browser-worker" in previous["modules"]:
             print("Browser: keeping the selected browser-worker service (removal requires uninstall).")
             args.without_browser = False
         elif interactive:
             args.without_browser = choose("Public browser automation:", {
-                "install": "Install browser-worker and download Chromium",
+                "install": "Install browser-worker and download Chromium (private repository; skipped without access)",
                 "skip": "Do not install a browser"}) == "skip"
         else:
             args.without_browser = bool(previous and "browser-worker" not in previous["modules"])
@@ -315,6 +373,10 @@ def setup(args):
                           or set(getattr(args, "access", [])) & {"model-gateway", "omlx"}
                           or args.mode in {"cloud", "local", "both"}):
         raise RuntimeError("Existing gateway access conflicts with local gateway/oMLX options; refusing to mix them.")
+    # An explicit --without-browser also deselects a saved worker that was never installed.
+    drop_browser = bool(args.without_browser is True and previous
+                        and "browser-worker" in previous.get("unavailable", [])
+                        and "browser-worker" not in previous.get("services", {}))
     collect_components(args, previous, interactive)
     saved_gateway = previous.get("external_gateway") if previous else None
     saved_direct = previous and previous.get("mode") == "direct"
@@ -464,7 +526,8 @@ def setup(args):
     if repair_selection:
         # Adding model access must not silently drop services owned by the saved
         # setup. Service removal belongs to explicit teardown, not composition.
-        modules = list(dict.fromkeys([*modules, *previous["modules"]]))
+        saved = [m for m in previous["modules"] if not (drop_browser and m == "browser-worker")]
+        modules = list(dict.fromkeys([*modules, *saved]))
     if previous and "pi-jobs" in previous["modules"] and "pi-jobs" not in modules:
         # Setup never drops a managed pi-jobs server; removal belongs to teardown.
         modules.append("pi-jobs")
@@ -499,6 +562,7 @@ def setup(args):
         print("  Existing selected services may restart. Unselected modules/services are not removed or stopped.")
         if "browser-worker" in modules:
             print("  Browser selection downloads Chromium. No LLM weights are downloaded.")
+            print("  browser-worker's repository is private: without access it is skipped with a warning.")
         else:
             print("  No browser or LLM weights are downloaded.")
         if "local_web_search" in modules and "MCP_TAILNET_HOST" in env:
@@ -564,6 +628,7 @@ def setup(args):
         args.previous_services = previous.get("services", {}) if previous else {}
         args.previous_omlx_version = previous.get("omlx_version") if previous else None
         args.previous_revisions = previous.get("revisions", {}) if previous else {}
+        args.previous_no_access = {key: previous.get(key, []) for key in NO_ACCESS} if previous else {}
         return apply_setup(args, code_root, modules, flags, {**env, **out.env}, out, gateway)
 
 
@@ -575,13 +640,16 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
              "model_access": args.model_access,
              "services": getattr(args, "previous_services", {}),
              "omnigent": args.with_omnigent}
+    for key, names in getattr(args, "previous_no_access", {}).items():
+        set_no_access(state, key, names)
     if gateway:
         state["external_gateway"] = gateway
     state["search"] = args.search_selection
     pi_jobs = getattr(args, "pi_jobs_selection", {"kind": "skip"})
     pi_jobs_secrets = getattr(args, "pi_jobs_secrets", {})
     state["pi_jobs"] = pi_jobs
-    env = {**env, "PI_SETUP_CODE_ROOT": str(code_root), "PI_SHARED_AGENT_DIR": agent_dir}
+    env = {**env, "PI_SETUP_CODE_ROOT": str(code_root), "PI_SHARED_AGENT_DIR": agent_dir,
+           "PI_SETUP_RECORDED_REVISIONS": json.dumps(getattr(args, "previous_revisions", {}))}
     env.setdefault("PI_SHARED_BOOTSTRAP_LAUNCHERS", "1")
     env.setdefault("PI_SHARED_CLI_OUT", str(Path.home() / ".pi/launcher.json"))
     # Fresh public setups include direct helpers. Preserve existing generated
@@ -617,7 +685,7 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
         args.search_secrets.clear()
         jobs_backup = pi_jobs_setup.apply(pi_jobs, pi_jobs_secrets)
         pi_jobs_secrets.clear()
-        run([ROOT / "install.sh", *flags], env=env)
+        run_installer([ROOT / "install.sh", *flags], env, state)
         search_setup.configure(args.search_selection)
         pi_jobs_setup.configure(pi_jobs)
     except (Exception, KeyboardInterrupt):
@@ -666,7 +734,9 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
     state["services"] = update_support.service_snapshot(modules, state["settings"], args.omlx)
     state["status"] = "module-checks-passed"
     write_state(state)
-    report.table("Modules", module_rows(modules, getattr(args, "previous_revisions", {}), state["revisions"]))
+    report.table("Modules", module_rows(modules, getattr(args, "previous_revisions", {}), state["revisions"],
+                                        unavailable=state.get("unavailable", ()),
+                                        not_updated=state.get("not_updated", ())))
     out.note("Authentication, local routing, inference and recovery readiness are separate from these module checks.")
     out.footer()
     print()
@@ -699,6 +769,14 @@ def read_state(allow_incomplete=False):
             or ("omnigent" in data and not isinstance(data["omnigent"], bool))
             or data.get("status") not in {"incomplete", "module-checks-passed"}):
         raise RuntimeError("Invalid setup receipt; rerun setup after reviewing configuration.")
+    for key in NO_ACCESS:
+        names = data.get(key, [])
+        if (not isinstance(names, list) or not names and key in data
+                or any(not isinstance(m, str) for m in names) or len(set(names)) != len(names)
+                or any(m not in PRIVATE_MODULES or m not in data["modules"] for m in names)):
+            raise RuntimeError(f"Invalid {key.replace('_', '-')} module record; rerun setup after reviewing configuration.")
+    if set(data.get("unavailable", [])) & set(data.get("not_updated", [])):
+        raise RuntimeError("A module cannot be both skipped and kept; rerun setup after reviewing configuration.")
     if data.get("omnigent", False) and Path(data["agent_dir"]).resolve() != (Path.home() / ".pi/agent").resolve():
         raise RuntimeError("Omnigent compatibility currently requires the standard ~/.pi/agent profile")
     if data.get("version") == 2:
@@ -772,7 +850,10 @@ def status(require_omnigent=False, verbose=False):
         env.update(PI_SHARED_CLI_OUT=data["cli_file"], PI_LAUNCHER_CONFIG=data["cli_file"])
     elif "launchers_file" in data:
         env["PI_SHARED_LAUNCHERS_OUT"] = data["launchers_file"]
-    command = [ROOT / "bin/doctor", *[arg for m in data["modules"] for arg in ("--module", m)]]
+    unavailable = data.get("unavailable", [])
+    command = [ROOT / "bin/doctor", *[arg for m in data["modules"]
+                                      for arg in ("--unavailable" if m in unavailable else "--module", m)],
+               *[arg for m in data.get("not_updated", []) for arg in ("--not-updated", m)]]
     if require_omnigent or data.get("omnigent", False):
         command.append("--require-omnigent")
     with report.Session(verbose) as out:
@@ -887,6 +968,10 @@ def update(args):
     if not reexec:
         print("Update plan: retain saved modules, paths, models and preferences.")
         print("  Selected: " + ", ".join(data["modules"]))
+        for name in data.get("unavailable", []):
+            print(f"  {name}: skipped so far (private repository not accessible); installs once this machine has access.")
+        for name in data.get("not_updated", []):
+            print(f"  {name}: not updated last time (private repository not accessible); updates once this machine has access.")
         if data.get("search"):
             search_setup.describe(data["search"])
         if data.get("pi_jobs"):
@@ -968,7 +1053,9 @@ def update(args):
                        PI_SHARED_CLI_OUT=data.get("cli_file", str(Path.home() / ".pi/launcher.json")),
                        PI_SETUP_REFRESH_LAUNCHERS="1" if data.get("launcher_refresh", True) else "0",
                        PI_SETUP_INSTALLED_REVISIONS=json.dumps(data.get("revisions", {})
-                           if not retry_modules and data.get("runtime_versions") == update_support.runtime_versions() else {}))
+                           if not retry_modules and data.get("runtime_versions") == update_support.runtime_versions() else {}),
+                       # Last successful installation: what install.sh may report as kept.
+                       PI_SETUP_RECORDED_REVISIONS=json.dumps(data.get("revisions", {})))
             if "launchers_file" in data:
                 env["PI_SHARED_LAUNCHERS_OUT"] = data["launchers_file"]
             env["PI_LAUNCHER_CONFIG"] = env["PI_SHARED_CLI_OUT"]
@@ -998,7 +1085,7 @@ def update(args):
             command = [ROOT / "install.sh", "--update-changed", "--only", ",".join(data["modules"])]
             if data.get("omnigent", False):
                 command.append("--with-omnigent")
-            run(command, env=env)
+            run_installer(command, env, data)
             if data.get("search"):
                 search_setup.configure(data["search"])
             if data.get("pi_jobs"):
@@ -1016,7 +1103,8 @@ def update(args):
             data["phase"] = "verified"
             write_state(data)
             unchanged = [m for m in data["modules"] if m != "pi-shared" and installed.get(m) == data["revisions"].get(m)]
-            report.table("Modules", module_rows(data["modules"], before, data["revisions"], unchanged))
+            report.table("Modules", module_rows(data["modules"], before, data["revisions"], unchanged,
+                                                data.get("unavailable", ()), data.get("not_updated", ())))
             out.note("Authentication, local routing, inference and recovery readiness are separate from these module checks.")
             out.footer()
     print()
@@ -1064,7 +1152,7 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.60")
+    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.61")
     commands = parser.add_subparsers(dest="command", required=True, title="Commands")
     commands.add_parser("peekaboo", help="Standalone opt-in native macOS CLI: plan, status, apply, check")
     commands.add_parser("capability", help="Bounded /setup capability plans, missing-only scaffolds and explicit checks")

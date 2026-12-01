@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.61**: browser-worker's repository is private. Without access to it, setup and
+update skip it with a warning that names Git's reason, and the rest completes; an installed
+worker keeps its installed version, shown as `not updated` in the update summary and repeated by
+`pi-shared status` until an update with access succeeds. `pi-shared setup --without-browser`
+stops trying to install a worker that was never installed.
 Package **0.1.60** pins pi-jobs **0.11.0**: every model alias Pi's launcher lists (`pi models`,
 plus the Claude bridge `pi claude`) is an agent, `pi:<alias>`, picked under Pi for a job, a chat or
 the default and read live from the server; a run whose alias is gone fails instead of sending the

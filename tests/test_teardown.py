@@ -192,3 +192,33 @@ def test_loaded_service_stops_before_plist_removal(installation, monkeypatch):
     monkeypatch.setattr(teardown.subprocess, 'run', run)
     teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock)
     assert not path.exists() and not running
+
+
+def test_worker_skipped_for_access_needs_no_service_to_tear_down(installation):
+    home, root, data = installation
+    data['modules'].append('browser-worker')
+    cli.write_state({**data, 'unavailable': ['browser-worker']})
+    assert teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock) == 0
+    assert not cli.state_path().exists()
+
+
+def test_selected_worker_without_service_or_skip_record_still_refuses_teardown(installation):
+    home, root, data = installation
+    data['modules'].append('browser-worker')
+    cli.write_state(data)
+    with pytest.raises(RuntimeError, match='No saved service ownership for browser-worker'):
+        teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock)
+
+
+def test_skip_record_never_hides_a_worker_service_on_disk(installation):
+    # An update can install the worker and then fail, leaving the skip record.
+    home, root, data = installation
+    data['modules'].append('browser-worker')
+    plist = home / 'Library/LaunchAgents/com.local.mcp-browser-worker.plist'
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({'Label': 'com.local.mcp-browser-worker'}))
+    plist.chmod(0o600)
+    cli.write_state({**data, 'unavailable': ['browser-worker']})
+    with pytest.raises(RuntimeError, match='No saved service ownership for browser-worker'):
+        teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock)
+    assert plist.exists() and cli.state_path().exists()
