@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.62** pins pi-jobs **0.14.0**: smooth chat navigation that stays on your active chat
+with preserved scroll position and drafts, human-readable approval cards with expandable diffs and
+full code, a repository and directory picker in the job form, plus inbox triage, awake-time
+timeouts, and Databricks / Pi model selection from 0.12–0.13.
 Package **0.1.61**: browser-worker's repository is private. Without access to it, setup and
 update skip it with a warning that names Git's reason, and the rest completes; an installed
 worker keeps its installed version, shown as `not updated` in the update summary and repeated by
