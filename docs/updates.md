@@ -24,6 +24,9 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.64** pins pi-jobs **0.16.0**: directory-backed chats to pick any repository or folder
+and run a normal, persistent Pi session directly from the Chats UI (with web-UI awareness, full
+normal tools, and safe process/deletion handling).
 Package **0.1.63** pins pi-jobs **0.15.0**: read-only agent triage & proposals before approval
 (`proposeBeforeApproval`, on-demand `POST /api/runs/:id/propose`, proposal summaries on Inbox
 approval cards, and optional steering notes when clicking Start).
