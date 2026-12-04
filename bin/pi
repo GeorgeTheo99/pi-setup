@@ -10,6 +10,8 @@ import sys
 FORMULA = "georgetheo99/tap/pi-shared"
 PACKAGE = Path(__file__).resolve().parents[1]  # Homebrew libexec, marked by homebrew.json
 HOMEBREW = (PACKAGE / "homebrew.json").is_file()
+# 'pi opus' etc. open the newest Claude bridge model of that family (pi claude --family).
+CLAUDE_FAMILIES = ("fable", "opus", "sonnet", "haiku")
 
 
 def packaged_claude(upstream):
@@ -61,14 +63,19 @@ def main():
     claude = packaged_claude(upstream)
     has_claude = claude is not None
     shortcut = argv[0] if argv else ""
+    # Family names claim the word only where the packaged bridge launcher exists
+    # (every Homebrew install); elsewhere they remain gateway aliases or prompts.
+    bridge = shortcut == "claude" or (shortcut in CLAUDE_FAMILIES and has_claude)
+    claude_argv = argv[1:] if shortcut == "claude" else ["--family", shortcut, *argv[1:]]
     # Help and version cannot send a prompt and should work even with a broken receipt.
-    if shortcut == "claude" and has_claude and argv[1:] in (["--help"], ["-h"], ["--version"], ["-v"]):
-        os.execv(str(claude), [str(claude), *argv[1:]])
+    if bridge and has_claude and argv[1:] in (["--help"], ["-h"], ["--version"], ["-v"]):
+        os.execv(str(claude), [str(claude), *claude_argv])
     if has_claude and argv in (["--help"], ["-h"]):
         result = subprocess.run([str(upstream), *argv])
         if result.returncode:
             sys.exit(result.returncode if result.returncode > 0 else 128 - result.returncode)
-        print("\nHomebrew shortcut: pi claude --help (optional Claude Code bridge).")
+        print("\nHomebrew shortcuts: pi claude --help (optional Claude Code bridge); "
+              "pi fable|opus|sonnet|haiku open the newest bridge model of that family.")
         return
     receipt = Path.home() / ".config/pi-shared/setup.json"
     shared = None
@@ -127,7 +134,7 @@ def main():
         safe_direct = direct and type(capabilities.get("directShortcutErrors")) is int and capabilities["directShortcutErrors"] == 1
         # Check the configured alias set before claiming 'claude', and protect
         # direct shortcuts when Homebrew has upgraded ahead of the module.
-        if shortcut == "claude" or (direct and not safe_direct):
+        if bridge or (direct and not safe_direct):
             config = Path(os.environ.get("PI_LAUNCHER_CONFIG", "~/.pi/launcher.json")).expanduser()
             aliases = set()
             if config.exists() or config.is_symlink():
@@ -136,22 +143,23 @@ def main():
                 if routes.returncode:
                     raise ValueError("could not check existing shortcuts; run pi-shared update")
                 aliases = {line.partition("\t")[0] for line in routes.stdout.splitlines() if "\t" in line}
-            if shortcut == "claude" and has_claude:
-                if shortcut in aliases:
-                    raise ValueError("pi claude conflicts with a configured model alias; use pi-claude for the bridge or rename the alias")
-                os.execv(str(claude), [str(claude), *argv[1:]])
+            if shortcut == "claude" and has_claude and shortcut in aliases:
+                raise ValueError("pi claude conflicts with a configured model alias; use pi-claude for the bridge or rename the alias")
+            # A configured alias named like a Claude family keeps its route.
+            if bridge and has_claude and shortcut not in aliases:
+                os.execv(str(claude), [str(claude), *claude_argv])
             if shortcut in ("openai", "anthropic") and shortcut not in aliases:
                 raise ValueError(f"pi {shortcut} is unavailable; check pi models --direct or run pi-shared setup. "
                                  f"For a literal prompt, use pi -- {shortcut}")
             if shortcut == "claude" and shortcut not in aliases:
                 raise claude_unavailable()
         os.execv(str(launcher), [str(launcher), *argv])
-    if shortcut == "claude":
+    if bridge:
         config = Path(os.environ.get("PI_LAUNCHER_CONFIG", "~/.pi/launcher.json")).expanduser()
         if config.exists() or config.is_symlink():
             raise ValueError("cannot check configured model aliases; run pi-shared update or use pi-claude for the bridge")
         if has_claude:
-            os.execv(str(claude), [str(claude), *argv[1:]])
+            os.execv(str(claude), [str(claude), *claude_argv])
         raise claude_unavailable()
     if argv[:1] == ["models"] or (argv and argv[0].startswith("--launcher-")):
         raise ValueError("launcher support is not installed; run pi-shared setup (or pi-shared update for an existing installation)")

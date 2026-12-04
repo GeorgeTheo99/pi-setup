@@ -278,7 +278,8 @@ prompt. Use `pi -- openai` when you intend a literal prompt. Authentication and
 inference are not verified by setup or status.
 
 For Claude Code, the Homebrew package also supports `pi claude` with a
-separate opt-in bridge profile. See `pi claude --help` and the
+separate opt-in bridge profile; `pi fable`, `pi opus`, `pi sonnet` and `pi haiku` open the
+newest bridge model of that family. See `pi claude --help` and the
 [Homebrew bridge guide](https://github.com/GeorgeTheo99/homebrew-tap#optional-claude-code-bridge).
 The older `pi-claude` executable remains available.
 

@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.65** adds `pi fable`, `pi opus`, `pi sonnet` and `pi haiku`: each opens the newest
+Claude bridge model of that family through `pi claude`, so new Claude releases are used once the
+bridge lists them. A configured model alias with the same name keeps its route; installs without
+the packaged bridge launcher keep the old meaning, and `pi -- opus` sends the word as a prompt.
 Package **0.1.64** pins pi-jobs **0.16.0**: directory-backed chats to pick any repository or folder
 and run a normal, persistent Pi session directly from the Chats UI (with web-UI awareness, full
 normal tools, and safe process/deletion handling).
