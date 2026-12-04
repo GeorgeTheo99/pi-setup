@@ -112,6 +112,47 @@ def test_claude_uses_packaged_sibling_and_preserves_status_and_arguments(env):
     assert r.returncode == 0 and "pi claude --help" in r.stdout
 
 
+@pytest.mark.parametrize("family", ["fable", "opus", "sonnet", "haiku"])
+def test_claude_family_opens_the_bridge_with_that_family(env, family):
+    _exe(env["upstream"].with_name("pi-claude"), 'printf "CLAUDE: %s\\n" "$*"; exit 23')
+    r = run(env, family, "-c", PATH="/nonexistent")
+    assert r.returncode == 23 and r.stdout.strip() == f"CLAUDE: --family {family} -c"
+    assert run(env, "--", family).stdout.strip() == f"UPSTREAM argv=[-- {family}]"
+    r = run(env, "claude", family)  # After pi claude it stays an ordinary argument.
+    assert r.stdout.strip() == f"CLAUDE: {family}"
+    write_receipt(env, {})  # Help must remain available even with a broken receipt.
+    assert run(env, family, "--help").stdout.strip() == f"CLAUDE: --family {family} --help"
+
+
+def test_claude_family_without_the_bridge_keeps_stock_routing(env):
+    assert run(env, "opus", "prompt").stdout.strip() == "UPSTREAM argv=[opus prompt]"
+
+
+def test_claude_family_cannot_bypass_saved_aliases_if_shared_launcher_is_missing(env):
+    _exe(env["upstream"].with_name("pi-claude"), "echo BRIDGE")
+    config = env["home"] / ".pi/launcher.json"
+    config.parent.mkdir()
+    config.write_text("{}")
+    result = run(env, "opus", "prompt")
+    assert result.returncode == 1 and "cannot check configured model aliases" in result.stderr
+    assert not result.stdout
+
+
+def test_configured_alias_named_like_a_claude_family_keeps_its_route(env):
+    root = shared_checkout(env)
+    config = env["home"] / ".pi/launcher.json"
+    config.parent.mkdir()
+    config.write_text("{}")
+    write_receipt(env, {"version": 1, "status": "module-checks-passed", "modules": ["pi-shared"],
+                        "code_root": str(root), "cli_file": str(config)})
+    _exe(env["upstream"].with_name("pi-claude"), 'printf "BRIDGE %s\\n" "$*"')
+    launcher = root / "pi-shared/bin/pi-launch"
+    _exe(launcher, 'if [ "$1" = --launcher-list ]; then printf "opus\\tprovider/model\\n"; '
+         'else printf "LAUNCH %s\\n" "$*"; fi')
+    assert run(env, "opus", "prompt").stdout.strip() == "LAUNCH opus prompt"
+    assert run(env, "haiku", "prompt").stdout.strip() == "BRIDGE --family haiku prompt"
+
+
 @pytest.mark.parametrize("homebrew, command", [
     (True, "brew update && brew upgrade georgetheo99/tap/pi-shared"),
     (False, "brew install georgetheo99/tap/pi-shared"),
