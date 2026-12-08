@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.68** unifies all Pi shortcuts (`pi openai`, `pi claude`, `pi fable|opus|sonnet|haiku`,
+`pi antigravity`, and gateway aliases) onto `~/.pi/agent` via `pi-launch` (dropping the separate
+`~/.pi-claude/agent` and `~/.pi-omlx/agent` profile split and `--models 'claude-bridge/*'` scoping
+so `/model` can switch across every configured provider mid-session), and retires legacy
+`pi-launchers.zsh` wrapper refresh.
 Package **0.1.67** pins pi-jobs **0.18.0**: Chat gets the same situational brief style, full live
 state (including partial releases), and upfront action-card validation; partly-released items now
 auto-reverify when another job on the same repository finishes shipping (or on demand); and chats,
