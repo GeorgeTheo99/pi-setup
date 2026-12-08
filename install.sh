@@ -537,12 +537,10 @@ install_shell_rc
 
 if [ "$UPDATE_CHANGED" -eq 1 ] && [ "${PI_SETUP_REFRESH_LAUNCHERS:-1}" = 1 ]; then
   # Regenerate from the saved generated metadata, not reset endpoint/model choices.
-  if [ -n "${PI_SHARED_CLI_OUT:-}" ]; then
-    PI_LAUNCHER_CONFIG="$PI_SHARED_CLI_OUT" quietly "$CODE_ROOT/pi-shared/bin/pi-launch" --launcher-refresh \
+  cli_cfg="${PI_SHARED_CLI_OUT:-$HOME/.pi/launcher.json}"
+  if [ -n "${PI_SHARED_CLI_OUT:-}" ] || [ -f "$cli_cfg" ]; then
+    PI_LAUNCHER_CONFIG="$cli_cfg" quietly "$CODE_ROOT/pi-shared/bin/pi-launch" --launcher-refresh \
       || die "CLI refresh failed; selected module updates were not rolled back"
-  else
-    quietly "$CODE_ROOT/pi-shared/bin/pi-launchers-refresh" --launcher "${PI_SHARED_LAUNCHERS_OUT:-$LAUNCHERS}" \
-      || die "Launcher refresh failed; selected module updates were not rolled back"
   fi
 fi
 

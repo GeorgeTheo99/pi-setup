@@ -67,7 +67,6 @@ def setup(tmp_path):
     origin.mkdir()
     _exe(origin / "install.sh", "#!/bin/sh\nexit 0\n")
     (origin / "bin").mkdir()
-    _exe(origin / "bin/pi-launchers-refresh", '#!/bin/sh\necho refreshed > "$HOME/refreshed"\n')
     _exe(origin / "bin/pi-launch", '#!/bin/sh\necho refreshed > "$HOME/refreshed"\n')
     _git(fx, origin, "init", "-q", "-b", "main")
     _git(fx, origin, "add", ".")

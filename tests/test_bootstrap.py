@@ -101,91 +101,29 @@ def test_unavailable_shortcut_is_not_a_prompt(env, command):
     assert run(env, "--", command).stdout.strip() == f"UPSTREAM argv=[-- {command}]"
 
 
-def test_claude_uses_packaged_sibling_and_preserves_status_and_arguments(env):
-    _exe(env["upstream"].with_name("pi-claude"),
-         'printf "CLAUDE: %s (%s)\\n" "$1" "$2"; exit 23')
-    r = run(env, "claude", "--model", "a model", PATH="/nonexistent")
-    assert r.returncode == 23 and r.stdout.strip() == "CLAUDE: --model (a model)"
-    write_receipt(env, {})  # Help must remain available even with a broken receipt.
-    assert run(env, "claude", "--help").returncode == 23
-    r = run(env, "--help")
-    assert r.returncode == 0 and "pi claude --help" in r.stdout
-
-
-@pytest.mark.parametrize("family", ["fable", "opus", "sonnet", "haiku"])
-def test_claude_family_opens_the_bridge_with_that_family(env, family):
-    _exe(env["upstream"].with_name("pi-claude"), 'printf "CLAUDE: %s\\n" "$*"; exit 23')
-    r = run(env, family, "-c", PATH="/nonexistent")
-    assert r.returncode == 23 and r.stdout.strip() == f"CLAUDE: --family {family} -c"
-    assert run(env, "--", family).stdout.strip() == f"UPSTREAM argv=[-- {family}]"
-    r = run(env, "claude", family)  # After pi claude it stays an ordinary argument.
-    assert r.stdout.strip() == f"CLAUDE: {family}"
-    write_receipt(env, {})  # Help must remain available even with a broken receipt.
-    assert run(env, family, "--help").stdout.strip() == f"CLAUDE: --family {family} --help"
-
-
-def test_claude_family_without_the_bridge_keeps_stock_routing(env):
-    assert run(env, "opus", "prompt").stdout.strip() == "UPSTREAM argv=[opus prompt]"
-
-
-def test_claude_family_cannot_bypass_saved_aliases_if_shared_launcher_is_missing(env):
-    _exe(env["upstream"].with_name("pi-claude"), "echo BRIDGE")
-    config = env["home"] / ".pi/launcher.json"
-    config.parent.mkdir()
-    config.write_text("{}")
-    result = run(env, "opus", "prompt")
-    assert result.returncode == 1 and "cannot check configured model aliases" in result.stderr
-    assert not result.stdout
-
-
-def test_configured_alias_named_like_a_claude_family_keeps_its_route(env):
+def test_claude_and_families_delegate_to_shared_launcher(env):
     root = shared_checkout(env)
     config = env["home"] / ".pi/launcher.json"
     config.parent.mkdir()
     config.write_text("{}")
     write_receipt(env, {"version": 1, "status": "module-checks-passed", "modules": ["pi-shared"],
                         "code_root": str(root), "cli_file": str(config)})
-    _exe(env["upstream"].with_name("pi-claude"), 'printf "BRIDGE %s\\n" "$*"')
     launcher = root / "pi-shared/bin/pi-launch"
-    _exe(launcher, 'if [ "$1" = --launcher-list ]; then printf "opus\\tprovider/model\\n"; '
-         'else printf "LAUNCH %s\\n" "$*"; fi')
-    assert run(env, "opus", "prompt").stdout.strip() == "LAUNCH opus prompt"
-    assert run(env, "haiku", "prompt").stdout.strip() == "BRIDGE --family haiku prompt"
+    _exe(launcher, 'printf "LAUNCH %s\\n" "$*"')
+    caps = root / "pi-shared/lib/pi-launcher-capabilities.json"
+    caps.parent.mkdir(parents=True, exist_ok=True)
+    # Older modules without claudeCommand refuse `pi claude` cleanly instead of passing a prompt.
+    caps.write_text(json.dumps({"modelsCommand": 1, "directShortcutErrors": 1}))
+    old = run(env, "claude", "prompt")
+    assert old.returncode == 1 and "pi-shared update" in old.stderr and not old.stdout
+    # Modules declaring claudeCommand=1 own `pi claude` and family shortcuts directly.
+    caps.write_text(json.dumps({"modelsCommand": 1, "directShortcutErrors": 1, "claudeCommand": 1}))
+    assert run(env, "claude", "-p", "hi").stdout.strip() == "LAUNCH claude -p hi"
+    for family in ("fable", "opus", "sonnet", "haiku"):
+        assert run(env, family, "-c").stdout.strip() == f"LAUNCH {family} -c"
 
 
-@pytest.mark.parametrize("homebrew, command", [
-    (True, "brew update && brew upgrade georgetheo99/tap/pi-shared"),
-    (False, "brew install georgetheo99/tap/pi-shared"),
-])
-def test_missing_claude_names_the_exact_command(env, homebrew, command):
-    if homebrew:
-        (env["bootstrap"].parents[1] / "homebrew.json").write_text("{}")
-    r = run(env, "claude", "prompt")
-    assert r.returncode == 1 and not r.stdout
-    assert r.stderr.strip().endswith(f"Run: {command}")
-
-
-def test_claude_falls_back_to_the_homebrew_package_for_a_local_runtime(env):
-    # A machine-local PI_UPSTREAM_BIN outside the package must not hide the bridge.
-    (env["bootstrap"].parents[1] / "homebrew.json").write_text("{}")
-    _exe(env["bootstrap"].parents[2] / "bin/pi-claude", 'printf "PACKAGED %s\\n" "$*"')
-    r = run(env, "claude", "prompt")
-    assert r.returncode == 0 and r.stdout.strip() == "PACKAGED prompt"
-    _exe(env["upstream"].with_name("pi-claude"), 'printf "SIBLING\\n"')
-    assert run(env, "claude").stdout.strip() == "SIBLING"
-
-
-def test_claude_cannot_bypass_saved_aliases_if_shared_launcher_is_missing(env):
-    _exe(env["upstream"].with_name("pi-claude"), "echo BRIDGE")
-    config = env["home"] / ".pi/launcher.json"
-    config.parent.mkdir()
-    config.write_text("{}")
-    result = run(env, "claude", "prompt")
-    assert result.returncode == 1 and "cannot check configured model aliases" in result.stderr
-    assert not result.stdout
-
-
-@pytest.mark.parametrize("alias", ["claude", "openai", "anthropic"])
+@pytest.mark.parametrize("alias", ["openai", "anthropic"])
 def test_packaged_shortcuts_check_existing_routes_on_old_modules(env, alias):
     root = shared_checkout(env)
     config = env["home"] / ".pi/launcher.json"
@@ -193,21 +131,14 @@ def test_packaged_shortcuts_check_existing_routes_on_old_modules(env, alias):
     config.write_text("{}")
     write_receipt(env, {"version": 1, "status": "module-checks-passed", "modules": ["pi-shared"],
                         "code_root": str(root), "cli_file": str(config)})
-    _exe(env["upstream"].with_name("pi-claude"), 'printf "BRIDGE\\n"')
     launcher = root / "pi-shared/bin/pi-launch"
     _exe(launcher, f'if [ "$1" = --launcher-list ]; then printf "{alias}\\tprovider/model\\n"; '
          'else printf "LAUNCH\\n"; fi')
     result = run(env, alias, "prompt")
-    if alias == "claude":
-        assert result.returncode == 1 and "conflicts" in result.stderr and not result.stdout
-    else:
-        assert result.returncode == 0 and result.stdout.strip() == "LAUNCH"
+    assert result.returncode == 0 and result.stdout.strip() == "LAUNCH"
     _exe(launcher, 'if [ "$1" != --launcher-list ]; then printf "LAUNCH\\n"; fi')
     result = run(env, alias, "prompt")
-    if alias == "claude":
-        assert result.returncode == 0 and result.stdout.strip() == "BRIDGE"
-    else:
-        assert result.returncode == 1 and "unavailable" in result.stderr and not result.stdout
+    assert result.returncode == 1 and "unavailable" in result.stderr and not result.stdout
 
 
 # --- Managed bare update; explicit stock options retain their meaning -------

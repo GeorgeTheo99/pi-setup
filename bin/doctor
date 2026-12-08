@@ -257,7 +257,15 @@ def main():
             doctor.command([str(launcher), "--launcher-check"],
                            env={**os.environ, "PI_LAUNCHER_CONFIG": str(cli_config)})
         if args.require_catalog and probe.is_file():
-            catalog_agent = Path(os.environ.get("PI_SHARED_OMLX_AGENT_DIR", home / ".pi-omlx/agent")).expanduser()
+            catalog_agent = Path(os.environ.get("PI_SHARED_AGENT_DIR", home / ".pi/agent")).expanduser()
+            try:
+                gen_args = json.loads(cli_config.read_text()).get("generation", {}).get("args", [])
+                if "--pi-agent-dir" in gen_args:
+                    idx = gen_args.index("--pi-agent-dir")
+                    if idx + 1 < len(gen_args) and gen_args[idx + 1]:
+                        catalog_agent = Path(gen_args[idx + 1]).expanduser()
+            except (OSError, ValueError, AttributeError):
+                pass
             doctor.command([str(probe), "--agent-dir", str(catalog_agent),
                             "--expect-package", str(shared), "--require-models"])
 
