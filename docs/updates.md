@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.69** pins pi-jobs **0.22.0**: phase-checkpointed runs (committing agent work before
+`checkCommand`, separate check timeouts, and non-retryable auth/config/check classification),
+structured sideband agent results (`PI_JOBS_RESULT_FILE` and `PI_JOBS_CHECK_COMMAND`), resilient
+watches with transient retry and persisted stderr history, job preflight & `doctor` drift checks,
+unified chat folder access, and a full `pi-jobs` management CLI.
 Package **0.1.68** unifies all Pi shortcuts (`pi openai`, `pi claude`, `pi fable|opus|sonnet|haiku`,
 `pi antigravity`, and gateway aliases) onto `~/.pi/agent` via `pi-launch` (dropping the separate
 `~/.pi-claude/agent` and `~/.pi-omlx/agent` profile split and `--models 'claude-bridge/*'` scoping
