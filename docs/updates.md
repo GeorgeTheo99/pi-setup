@@ -24,6 +24,8 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.72** pins pi-jobs **0.24.1**: restores **Chat about it** in item headers and on the
+approval action bar for items awaiting approval (including items with read-only agent proposals).
 Package **0.1.71** pins pi-jobs **0.24.0**: streamlined single-contract run prompts with
 worktree-local `$PI_JOBS_RESULT_FILE`, compact Chat turn-1 index and resumed-turn state deltas with
 tokenless read-only `$PI_JOBS_CLI` inspection, single-path agent releases (retiring `shipCommand`
