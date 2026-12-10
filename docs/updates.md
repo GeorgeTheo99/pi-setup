@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.71** pins pi-jobs **0.24.0**: streamlined single-contract run prompts with
+worktree-local `$PI_JOBS_RESULT_FILE`, compact Chat turn-1 index and resumed-turn state deltas with
+tokenless read-only `$PI_JOBS_CLI` inspection, single-path agent releases (retiring `shipCommand`
+and two-stage `promote*`), clean `baseRef` detached checkouts for watch commands, and a distilled
+job/item UI.
 Package **0.1.70** pins pi-jobs **0.23.0**: live agent activity streaming (real-time tool calls,
 thinking updates, phase progress, streaming output previews, and early agent reports during check
 phases across runs, chats, proposals, and the Inbox) plus per-run model overrides on triaged items
