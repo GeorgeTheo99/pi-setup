@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.70** pins pi-jobs **0.23.0**: live agent activity streaming (real-time tool calls,
+thinking updates, phase progress, streaming output previews, and early agent reports during check
+phases across runs, chats, proposals, and the Inbox) plus per-run model overrides on triaged items
+and multi-word Pi model aliases (`pi:agy neon`).
 Package **0.1.69** pins pi-jobs **0.22.0**: phase-checkpointed runs (committing agent work before
 `checkCommand`, separate check timeouts, and non-retryable auth/config/check classification),
 structured sideband agent results (`PI_JOBS_RESULT_FILE` and `PI_JOBS_CHECK_COMMAND`), resilient
