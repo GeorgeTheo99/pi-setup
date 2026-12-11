@@ -194,31 +194,19 @@ def test_loaded_service_stops_before_plist_removal(installation, monkeypatch):
     assert not path.exists() and not running
 
 
-def test_worker_skipped_for_access_needs_no_service_to_tear_down(installation):
+def test_legacy_browser_worker_receipt_tears_down_cleanly_without_touching_standalone_plist(installation):
     home, root, data = installation
-    data['modules'].append('browser-worker')
-    cli.write_state({**data, 'unavailable': ['browser-worker']})
-    assert teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock) == 0
-    assert not cli.state_path().exists()
-
-
-def test_selected_worker_without_service_or_skip_record_still_refuses_teardown(installation):
-    home, root, data = installation
-    data['modules'].append('browser-worker')
-    cli.write_state(data)
-    with pytest.raises(RuntimeError, match='No saved service ownership for browser-worker'):
-        teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock)
-
-
-def test_skip_record_never_hides_a_worker_service_on_disk(installation):
-    # An update can install the worker and then fail, leaving the skip record.
-    home, root, data = installation
-    data['modules'].append('browser-worker')
     plist = home / 'Library/LaunchAgents/com.local.mcp-browser-worker.plist'
     plist.parent.mkdir(parents=True)
     plist.write_bytes(plistlib.dumps({'Label': 'com.local.mcp-browser-worker'}))
     plist.chmod(0o600)
-    cli.write_state({**data, 'unavailable': ['browser-worker']})
-    with pytest.raises(RuntimeError, match='No saved service ownership for browser-worker'):
-        teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock)
-    assert plist.exists() and cli.state_path().exists()
+    for extra in (
+        {'unavailable': ['browser-worker']},
+        {'revisions': {**data.get('revisions', {}), 'browser-worker': 'b' * 40},
+         'services': {**data.get('services', {}),
+                      'browser-worker': {'path': str(plist), 'identity': 'c' * 64}}},
+    ):
+        cli.write_state({**data, 'modules': [*data['modules'], 'browser-worker'], **extra})
+        assert teardown.uninstall(args(plan=True), cli.read_state, cli.state_path, cli.update_lock) == 0
+    assert teardown.uninstall(args(), cli.read_state, cli.state_path, cli.update_lock) == 0
+    assert plist.exists() and not cli.state_path().exists()

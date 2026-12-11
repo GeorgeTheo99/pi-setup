@@ -103,8 +103,6 @@ def test_runtime_change_reapplies_selected_services(saved, monkeypatch):
     monkeypatch.setattr(cli.update_support, "runtime_versions", lambda: {"node": "new"})
     cli.update(args())
     assert json.loads(saved[1][0][1]["env"]["PI_SETUP_INSTALLED_REVISIONS"]) == {}
-    # install.sh still sees what was last installed: only that may be reported as kept.
-    assert json.loads(saved[1][0][1]["env"]["PI_SETUP_RECORDED_REVISIONS"]) == {"pi-shared": "a" * 40}
 
 
 def test_failed_update_retains_old_applied_revisions_for_retry(saved, monkeypatch):
@@ -119,7 +117,6 @@ def test_failed_update_retains_old_applied_revisions_for_retry(saved, monkeypatc
     cli.update(args())
     assert cli.read_state()["status"] == "module-checks-passed"
     assert json.loads(saved[1][-1][1]["env"]["PI_SETUP_INSTALLED_REVISIONS"]) == {}  # repair after failed apply
-    assert json.loads(saved[1][-1][1]["env"]["PI_SETUP_RECORDED_REVISIONS"]) == {"pi-shared": "a" * 40}
 
 
 def test_custom_gateway_paths_recovered_from_current_owned_plist(saved):
@@ -425,62 +422,32 @@ def test_node_failure_reports_the_loader_error(monkeypatch):
     assert update_support.node_failure() is None
 
 
-@pytest.mark.parametrize("still_private", [True, False])
-def test_update_retries_a_worker_skipped_for_access(saved, monkeypatch, capsys, still_private):
+@pytest.mark.parametrize("legacy_state", [
+    {"unavailable": ["browser-worker"]},
+    {"revisions": {"browser-worker": "b" * 40},
+     "services": {"browser-worker": {"path": "/Users/test/Library/LaunchAgents/com.local.mcp-browser-worker.plist",
+                                     "identity": "c" * 64}},
+     "not_updated": ["browser-worker"]},
+])
+def test_update_migrates_legacy_browser_worker_receipt_without_probing_it(saved, capsys, legacy_state):
     home, calls, data = saved
     data["modules"].append("browser-worker")
-    data["unavailable"] = ["browser-worker"]
+    if "revisions" in legacy_state:
+        data["revisions"] = {**data.get("revisions", {}), **legacy_state["revisions"]}
+    if "services" in legacy_state:
+        data["services"] = {**data.get("services", {}), **legacy_state["services"]}
+    for key in ("unavailable", "not_updated"):
+        if key in legacy_state:
+            data[key] = legacy_state[key]
     cli.write_state(data)
-    monkeypatch.setattr(cli.update_support, "revisions",
-                        lambda root, modules: {m: "b" * 40 for m in modules if m not in data["unavailable"] or not still_private})
-
-    def child(command, **kw):
-        calls.append((list(map(str, command)), kw))
-        if still_private:
-            Path(kw["env"]["PI_SETUP_UNAVAILABLE_FILE"]).write_text("browser-worker\n")
-    monkeypatch.setattr(cli, "run", child)
     assert cli.update(args(modules_only=False, plan=True)) == 0
-    assert "browser-worker: skipped so far (private repository not accessible)" in capsys.readouterr().out
+    plan_out = capsys.readouterr().out
+    assert "browser-worker" not in plan_out
     assert cli.update(args()) == 0
-    assert calls[0][0][-2:] == ["--only", "pi-shared,browser-worker"]
+    assert calls[0][0][-2:] == ["--only", "pi-shared"]
     receipt = json.loads(cli.state_path().read_text())
-    out = capsys.readouterr().out
     assert receipt["status"] == "module-checks-passed"
-    if still_private:
-        assert receipt["unavailable"] == ["browser-worker"]
-        assert "  browser-worker  -                  skipped: private repository not accessible\n" in out
-    else:
-        assert "unavailable" not in receipt
-        assert "  browser-worker  bbbbbbb            installed\n" in out
-
-
-def test_update_reports_records_and_clears_a_worker_kept_without_access(saved, monkeypatch, capsys):
-    home, calls, data = saved
-    data["modules"].append("browser-worker")
-    data["revisions"]["browser-worker"] = "b" * 40
-    cli.write_state(data)
-    monkeypatch.setattr(cli.update_support, "service_environment", lambda data: {})
-    kept = {"now": True}
-
-    def child(command, **kw):
-        calls.append((list(map(str, command)), kw))
-        report = kw.get("env", {}).get("PI_SETUP_UNAVAILABLE_FILE")
-        if report and kept["now"]:
-            Path(report).write_text("kept browser-worker\n")
-    monkeypatch.setattr(cli, "run", child)
-    assert cli.update(args()) == 0
-    out = capsys.readouterr().out
-    assert "  browser-worker  bbbbbbb            not updated: private repository not accessible\n" in out
-    receipt = json.loads(cli.state_path().read_text())
-    assert receipt["not_updated"] == ["browser-worker"] and "unavailable" not in receipt
-    assert cli.update(args(modules_only=False, plan=True)) == 0
-    assert "browser-worker: not updated last time (private repository not accessible)" in capsys.readouterr().out
-    calls.clear()
-    assert cli.status() == 0
-    assert calls[0][0][1:] == ["--module", "pi-shared", "--module", "browser-worker", "--not-updated", "browser-worker"]
-    # A later run with access updates it and clears the record.
-    kept["now"] = False
-    assert cli.update(args()) == 0
-    out = capsys.readouterr().out
-    assert "not_updated" not in json.loads(cli.state_path().read_text())
-    assert "not updated: private" not in out and "  browser-worker  bbbbbbb  unchanged; not restarted\n" in out
+    assert receipt["modules"] == ["pi-shared"]
+    assert "browser-worker" not in receipt.get("revisions", {})
+    assert "browser-worker" not in receipt.get("services", {})
+    assert "unavailable" not in receipt and "not_updated" not in receipt

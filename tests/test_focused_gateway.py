@@ -26,7 +26,7 @@ def test_focused_inputs_then_approval(isolated, monkeypatch, capsys, guided, sel
     assert cli.setup(wizard_options(guided=guided, **flags)) == 0
     assert prompts == ([] if selection == "url" else [URL_PROMPT]) + [KEY_PROMPT, "Apply this plan?" if guided else "Apply this plan? [y/N] "]
     output = capsys.readouterr().out
-    assert "Modules: pi-shared, browser-worker" in output
+    assert "Modules: pi-shared\n" in output
     assert "GET /model-gateway/v1/models/canonical" in output
     if selection != "mode":
         assert "Model access: direct, existing-gateway" in output
@@ -66,7 +66,7 @@ def test_url_is_additive_over_saved_direct_selection(direct, monkeypatch):
     monkeypatch.setattr(cli.search_setup, "_probe_existing", lambda *a: None)
     home, calls = direct
     monkeypatch.setattr(cli.update_support, "service_environment", lambda _: {})
-    cli.setup(options(mode=None, without_browser=False, with_omnigent=True, recovery="guide",
+    cli.setup(options(mode=None, with_omnigent=True, recovery="guide",
                       search="existing", search_url="https://search.example/mcp"))
     saved = cli.read_state()
     calls.clear()
@@ -76,7 +76,7 @@ def test_url_is_additive_over_saved_direct_selection(direct, monkeypatch):
     assert args.access == ["existing-gateway"]
     assert args.model_access == ["direct", "existing-gateway"]
     assert prompts == [KEY_PROMPT, "Apply this plan?"]
-    assert args.without_browser is False and args.with_omnigent is True
+    assert args.with_omnigent is True
     assert args.recovery == "guide" and args.search_selection == saved["search"]
     assert cli.read_state() == saved and not calls
 

@@ -277,7 +277,6 @@ def test_real_guided_flow_and_decline_restore_terminal(tmp_path):
     down = b"\x1bOB"  # xterm application-mode Down (keypad enabled by curses)
     code, output = run_pty(tmp_path, ["--guided"], [
         ("Model connection", down * 5 + b"\r"),
-        ("Public browser automation", down + b"\r"),
         ("Optional Omnigent", b"\r"),
         ("Optional independent recovery", b"\r"),
         ("Web search and page retrieval", down * 2 + b"\r"),
@@ -309,7 +308,7 @@ def test_real_unicode_plan_uses_escaped_cells_without_overwrite(tmp_path):
 def test_real_cli_default_only_requests_confirmation(tmp_path):
     code, output = run_pty(tmp_path, [], [("Apply this plan? [y/N]", b"n\r")])
     assert code == 0 and "Model connection:" not in output
-    assert "Modules: pi-shared, browser-worker" in output
+    assert "Modules: pi-shared\r\n" in output or "Modules: pi-shared\n" in output
 
 
 @pytest.mark.parametrize("selection", ["with", "mode", "url"])

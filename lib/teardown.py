@@ -198,9 +198,6 @@ def build(data, archive_config=False):
         if name == 'pi-shared':
             continue
         saved = data.get('services', {}).get(name)
-        if (not saved and name in data.get('unavailable', [])
-                and name not in update_support.service_snapshot([name], settings)):
-            continue  # Skipped without repository access and no service on disk.
         if not saved:
             raise RuntimeError(f"No saved service ownership for {name}; reconcile explicitly before teardown")
         path = Path(saved['path'])

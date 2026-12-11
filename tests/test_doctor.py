@@ -144,33 +144,6 @@ def test_missing_helper_is_failure(tmp_path):
     assert "Missing pi-shared health helpers" in result.stdout
 
 
-def test_missing_optional_browser_is_warning_not_verified_readiness(tmp_path):
-    env, helpers = fixture(tmp_path)
-    (helpers / "pi-browser-check").write_text('print("WARN: browser-worker unavailable; configure its token and endpoint")\nraise SystemExit(2)\n')
-    result = run(env)
-    assert result.returncode == 0
-    assert "browser-worker unavailable" in result.stdout
-    assert "READY" not in result.stdout
-
-
-def test_selected_worker_with_missing_control_script_is_not_optional_success(tmp_path):
-    env, helpers = fixture(tmp_path)
-    worker_root = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
-    worker_root.mkdir()
-    (helpers / "pi-browser-check").write_text('print("WARN: unavailable")\nraise SystemExit(2)\n')
-    result = run(env)
-    assert result.returncode == 1
-    assert "control script is missing/non-executable" in result.stdout
-
-
-def test_broken_browser_checker_is_not_optional_success(tmp_path):
-    env, helpers = fixture(tmp_path)
-    (helpers / "pi-browser-check").write_text('raise SystemExit(9)\n')
-    result = run(env)
-    assert result.returncode == 1
-    assert "Check exited 9" in result.stdout
-
-
 def gateway_fixture(env):
     root, home = Path(env["PI_SETUP_CODE_ROOT"]), Path(env["HOME"])
     executable(root / "model-gateway/bin/model-gateway",
@@ -246,11 +219,9 @@ def test_fresh_default_services_do_not_require_unselected_catalog(tmp_path):
     env, helpers = fixture(tmp_path)
     root = Path(env["PI_SETUP_CODE_ROOT"])
     executable(root / "model-gateway/bin/model-gateway", 'test "$1" = verify || exit 97; echo gateway-verify')
-    executable(root / "browser-worker/scripts/browser-worker", 'test "$1" = verify || exit 97; echo WORKER_VERIFY')
-    (helpers / "pi-browser-check").write_text('print("READY: fixture inventory")\n')
     result = run(env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "gateway-verify" in result.stdout and "WORKER_VERIFY" in result.stdout
+    assert "gateway-verify" in result.stdout
     assert "Generated model catalog not selected" in result.stdout
     assert "--require-models" not in result.stdout
     result = run(env, "--require-catalog")
@@ -280,21 +251,6 @@ def test_required_management_launchers_cannot_be_silently_missing(tmp_path):
     result = run({**env, "PI_SHARED_BOOTSTRAP_LAUNCHERS": "1"}, "--module", "pi-shared")
     assert result.returncode == 1
     assert "Missing launchers" in result.stdout
-
-
-@pytest.mark.parametrize("prerequisite", ["missing-uv", "missing-python"])
-def test_missing_browser_prerequisites_never_invoke_provisioning_operator(tmp_path, prerequisite):
-    env, helpers = fixture(tmp_path)
-    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker/scripts/browser-worker"
-    executable(worker, 'echo MUST_NOT_INVOKE_OPERATOR; exit 0')
-    (helpers / "pi-browser-check").write_text('print("READY: fixture inventory")\n')
-    if prerequisite == "missing-uv":
-        (Path(env["PATH"].split(":")[0]) / "uv").unlink()
-    else:
-        env["PYTHON_FIND_RC"] = "1"
-    result = run(env, "--module", "browser-worker")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "MUST_NOT_INVOKE_OPERATOR" not in result.stdout
 
 
 def test_gateway_checks_persisted_service_verifier_and_both_profiles_without_shell_startup(tmp_path):
@@ -340,7 +296,7 @@ def test_selected_modules_skip_broken_browser_gateway_and_search(tmp_path):
     config.write_text("{malformed")
     result = run(env, "--module", "pi-shared")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "browser-worker not selected" in result.stdout
+    assert "local_web_search not selected" in result.stdout
     assert "SHOULD_NOT_PROBE" not in result.stdout
     assert "gateway-verify" not in result.stdout and "--require-models" not in result.stdout
 
@@ -371,32 +327,6 @@ def test_shared_profile_override_fallback_is_used_by_real_probe(tmp_path):
     assert f"probe --agent-dir {Path(env['HOME']) / '.pi/agent'}" not in result.stdout
 
 
-@pytest.mark.parametrize("mode", ["ready", "failed-verify", "failed-client", "disabled", "missing", "invalid-selection"])
-def test_explicit_browser_selection_and_deselection(tmp_path, mode):
-    env, helpers = fixture(tmp_path)
-    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
-    if mode != "missing":
-        executable(worker / "scripts/browser-worker",
-                   'test "$1" = verify || exit 97; echo WORKER_VERIFY; exit "${WORKER_RC:-0}"')
-    (helpers / "pi-browser-check").write_text(
-        'import os\nprint(os.environ.get("CLIENT_MESSAGE", "READY"))\n'
-        'raise SystemExit(int(os.environ.get("CLIENT_RC", "0")))\n')
-    if mode == "failed-verify":
-        env["WORKER_RC"] = "9"
-    elif mode == "failed-client":
-        env["CLIENT_RC"] = "2"
-    elif mode in ("disabled", "invalid-selection"):
-        config = Path(env["HOME"]) / ".pi/research/config.json"
-        config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"browserWorkerEnabled": False if mode == "disabled" else "false"}))
-        env["CLIENT_MESSAGE"] = "DISABLED"
-        env["WORKER_RC"] = "9"  # Deselection must not verify the daemon.
-    result = run(env, "--module", "browser-worker")
-    assert result.returncode == (0 if mode in ("ready", "disabled") else 1), result.stdout + result.stderr
-    if mode == "disabled":
-        assert "DISABLED" in result.stdout and "WORKER_VERIFY" not in result.stdout
-
-
 def test_empty_successful_pi_version_is_still_a_failure(tmp_path):
     env, _ = fixture(tmp_path)
     executable(Path(env["PATH"].split(":")[0]) / "pi", "exit 0")
@@ -425,17 +355,6 @@ def test_empty_selection_values_fail_before_checks_or_overlay_execution(tmp_path
     assert result.stdout == ""
 
 
-def test_invalid_browser_config_is_not_reported_as_explicitly_disabled(tmp_path):
-    env, _ = fixture(tmp_path)
-    config = Path(env["HOME"]) / ".pi/research/config.json"
-    config.parent.mkdir(parents=True)
-    config.write_text("{malformed")
-    result = run(env)
-    assert result.returncode == 1
-    assert "Invalid browser selection configuration" in result.stdout
-    assert "DISABLED" not in result.stdout
-
-
 @pytest.mark.parametrize("rc", [0, 7])
 def test_pi_jobs_uses_its_read_only_verifier(tmp_path, rc):
     env, _ = fixture(tmp_path)
@@ -450,37 +369,14 @@ def test_pi_jobs_uses_its_read_only_verifier(tmp_path, rc):
         assert "pi-jobs verification failed" in result.stdout
 
 
-def test_worker_skipped_for_repository_access_is_a_warning_not_a_failure(tmp_path):
+def test_retired_browser_worker_module_is_not_probed_by_doctor(tmp_path):
     env, helpers = fixture(tmp_path)
+    root = Path(env["PI_SETUP_CODE_ROOT"])
+    executable(root / "browser-worker/scripts/browser-worker", 'echo SHOULD_NOT_PROBE; exit 9')
     (helpers / "pi-browser-check").write_text('print("SHOULD_NOT_PROBE"); raise SystemExit(9)\n')
-    result = run(env, "--module", "pi-shared", "--unavailable", "browser-worker")
+    result = run(env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "browser-worker skipped: its private repository is not accessible from this machine" in result.stdout
-    assert "selected but missing" not in result.stdout and "SHOULD_NOT_PROBE" not in result.stdout
-    assert "skipped (no repository access): browser-worker" in result.stdout
-
-
-def test_unavailable_worker_that_is_now_present_gets_its_normal_checks(tmp_path):
-    env, helpers = fixture(tmp_path)
-    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
-    executable(worker / "scripts/browser-worker", 'echo WORKER_VERIFY; exit 9')
-    (helpers / "pi-browser-check").write_text('print("READY")\n')
-    result = run(env, "--module", "pi-shared", "--unavailable", "browser-worker")
-    assert result.returncode == 1 and "WORKER_VERIFY" in result.stdout
-    assert "no repository access" not in result.stdout
-
-
-def test_only_private_modules_can_be_unavailable(tmp_path):
-    env, _ = fixture(tmp_path)
-    result = run(env, "--unavailable", "pi-shared")
-    assert result.returncode == 2 and "invalid choice" in result.stderr
-
-
-def test_worker_kept_without_access_is_repeated_as_a_warning_with_normal_checks(tmp_path):
-    env, helpers = fixture(tmp_path)
-    worker = Path(env["PI_SETUP_CODE_ROOT"]) / "browser-worker"
-    executable(worker / "scripts/browser-worker", 'echo WORKER_VERIFY; exit 9')
-    (helpers / "pi-browser-check").write_text('print("READY")\n')
-    result = run(env, "--module", "pi-shared", "--module", "browser-worker", "--not-updated", "browser-worker")
-    assert "browser-worker not updated: its private repository is not accessible from this machine" in result.stdout
-    assert "WORKER_VERIFY" in result.stdout  # still checked, not skipped
+    assert "SHOULD_NOT_PROBE" not in result.stdout
+    explicit = run(env, "--module", "pi-shared", "--module", "browser-worker")
+    assert explicit.returncode == 0
+    assert "browser-worker has no built-in readiness check" in explicit.stdout

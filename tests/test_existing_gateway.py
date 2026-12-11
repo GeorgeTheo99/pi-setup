@@ -36,14 +36,14 @@ def remote(key, **kw):
 
 def test_setup_connects_only_after_bootstrap_and_records_references(gateway, capsys):
     home, calls, key = gateway
-    cli.setup(remote(key, without_browser=False))
+    cli.setup(remote(key))
     assert len(calls) == 2
-    assert calls[0][0] == [str(ROOT / "install.sh"), "--minimal", "--with-browser-worker"]
+    assert calls[0][0] == [str(ROOT / "install.sh"), "--minimal"]
     assert calls[1][0] == [str(home / ".local/share/pi-shared/modules/pi-shared/bin/pi-gateway"),
                            "connect", "--url", "https://gateway.example", "--key-file", str(key),
                            "--cli-out", str(home / ".pi/launcher.json")]
     data = cli.read_state()
-    assert data["modules"] == ["pi-shared", "browser-worker"]
+    assert data["modules"] == ["pi-shared"]
     assert data["omlx"] is None and data["services"] == {}
     assert data["external_gateway"] == dict(url="https://gateway.example", key_file=str(key), allow_private_http=False)
     output = capsys.readouterr().out
