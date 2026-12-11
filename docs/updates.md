@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.73** removes the private `browser-worker` module from `pi-setup`: every module in
+`manifest.yaml` is now public, fresh setup/update runs no private-repository probes or warnings,
+legacy `browser-worker` entries in `~/.config/pi-shared/setup.json` migrate automatically on
+`update`/`status`/`setup`/`uninstall` without touching independently managed `browser-worker`
+services, and `--without-browser` remains accepted as a hidden compatibility flag.
 Package **0.1.72** pins pi-jobs **0.24.1**: restores **Chat about it** in item headers and on the
 approval action bar for items awaiting approval (including items with read-only agent proposals).
 Package **0.1.71** pins pi-jobs **0.24.0**: streamlined single-contract run prompts with
@@ -324,8 +329,8 @@ Homebrew still applies its ordinary dependency-upgrade semantics.
 
 Gateway and search settings are recovered from current owned private plists,
 including custom config/catalog/ledger/log/backup paths. Unsupported custom
-environment entries fail closed rather than being discarded. Browser-worker
-recovers its own persisted settings. A replaced service identity is not adopted.
+environment entries fail closed rather than being discarded. A replaced service
+identity is not adopted.
 
 Package 0.1.20 also records the optional `local_web_search_tailnet` LaunchAgent,
 validates it against the primary broker's executable/settings, and preserves its

@@ -42,11 +42,12 @@ def answers(monkeypatch, values):
 
 
 def test_fresh_wizard_covers_components_before_approval(isolated, monkeypatch, capsys):
-    answers(monkeypatch, ["later", "skip", "skip", "skip", "skip", "skip", "no"])
+    answers(monkeypatch, ["later", "skip", "skip", "skip", "skip", "no"])
     assert cli.setup(wizard_options()) == 0
     output = capsys.readouterr().out
-    for label in ("Model connection", "Public browser", "Omnigent", "recovery", "Search", "pi-jobs", "Setup plan"):
+    for label in ("Model connection", "Omnigent", "recovery", "Search", "pi-jobs", "Setup plan"):
         assert label.lower() in output.lower()
+    assert "public browser" not in output.lower()
     assert list(isolated[0].iterdir()) == []
     assert isolated[1] == []
 
@@ -76,12 +77,11 @@ def test_cancel_at_first_question_is_read_only(isolated, monkeypatch):
 
 
 def test_saved_components_preserved_without_reinstall_question(isolated, monkeypatch):
-    cli.setup(options(without_browser=False, with_omnigent=True))
+    cli.setup(options(with_omnigent=True))
     previous = cli.read_state()
     args = wizard_options()
     answers(monkeypatch, [[]])
     cli.collect_components(args, previous, True)
-    assert args.without_browser is False
     assert args.with_omnigent is True
     assert args.recovery == "skip"
     assert args.access == []
@@ -95,7 +95,6 @@ def test_gateway_can_include_direct_providers(isolated, monkeypatch):
     assert mode == "existing-gateway"
     assert access == ["direct", "existing-gateway"]
     assert prompts == ["Model connection:"]
-    assert args.without_browser is False
     assert args.with_omnigent is False
 
 
@@ -145,11 +144,10 @@ def test_declined_local_search_does_not_copy_key(isolated, monkeypatch):
     assert calls == []
 
 
-def test_explicit_browser_addition_and_omnigent_optout(isolated):
-    cli.setup(options(without_browser=True, with_omnigent=True))
-    cli.setup(options(mode=None, without_browser=False, with_omnigent=False))
+def test_explicit_omnigent_optout(isolated):
+    cli.setup(options(with_omnigent=True))
+    cli.setup(options(mode=None, with_omnigent=False))
     receipt = cli.read_state()
-    assert "browser-worker" in receipt["modules"]
     assert receipt["omnigent"] is False
 
 

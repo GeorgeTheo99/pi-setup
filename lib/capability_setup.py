@@ -430,8 +430,10 @@ def inspect(args, report):
         report["warnings"].append("Search credentials, endpoint authentication and tool availability are not probed. web_search/web_fetch are independent of browser tools.")
     elif c == "browser":
         if mode == "public":
-            setup_handoff(report, ["--with-browser"])
+            handoff(report, "Check optional standalone browser-worker readiness",
+                    [sys.executable, str(paths["shared_root"] / "bin/pi-browser-check")])
             static_file(report, paths, "Public browser integration", "extensions/pi-browser-capture/src/browser-worker.ts")
+            report["warnings"].append("browser-worker is a separate optional service (not installed by pi-shared setup); when unconfigured, browser_fetch/browser_inspect stay inactive without warnings while web_fetch and Peekaboo remain available.")
         else:
             base = paths["shared_root"] / "extensions/pi-browser-capture"
             if managed_shared(paths):

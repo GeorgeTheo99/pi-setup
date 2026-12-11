@@ -105,7 +105,7 @@ retains its separate contract above. [Capability CLI, options and limits](docs/c
 ## Setup from help (0.1.19+)
 
 `pi-shared -h` is the capability overview: native providers, remote gateways
-(including Tailscale), a local gateway/oMLX, browser automation, search, and
+(including Tailscale), a local gateway/oMLX, search, pi-jobs, and
 optional Omnigent checks/recovery guidance. `pi-shared setup -h` groups every
 setup flag by task and includes copyable `--plan` recipes, prerequisites and
 safety notes. Use `pi-shared <command> -h` for update, status or uninstall details.
@@ -132,13 +132,13 @@ asks only `Apply this plan? [y/N]`; it never launches a component questionnaire.
 The focused existing-gateway flow below (0.1.18+) also collects missing
 endpoint/key-file references on a normal interactive terminal. Other missing
 required inputs fail with the flag needed to fix them.
-Fresh defaults remain direct providers, browser enabled, search skipped, and no
-Omnigent/recovery checks. Use `--without-browser` to omit Chromium.
+Fresh defaults remain direct providers, search skipped, and no
+Omnigent/recovery checks.
 
 ```bash
-pi-shared setup --mode direct --without-browser --plan  # read-only preview
-pi-shared setup --mode direct --without-browser --yes   # explicitly apply
-pi-shared setup --guided                               # optional keyboard UI
+pi-shared setup --mode direct --plan  # read-only preview
+pi-shared setup --mode direct --yes   # explicitly apply
+pi-shared setup --guided              # optional keyboard UI
 ```
 
 `--guided` offers arrow-key selection, Space to toggle checklist additions, and
@@ -178,7 +178,6 @@ separate steps, not credential or inference checks claimed by setup.
 |---|---|---|
 | [pi-shared](https://github.com/GeorgeTheo99/pi-shared) | required | Pi extensions (memory, subagents, browser automation, deep research, work plans, tool bundles), skills, prompts, themes, workflows |
 | [model-gateway](https://github.com/GeorgeTheo99/model-gateway) | recommended | Local model router on `:9111` — one endpoint for cloud providers (BYO keys) and local oMLX MLX models, with protocol translation |
-| browser-worker (private repository) | recommended | Rendered public browsing on `:8890`, with local production credentials and a provisioned browser; independent of web search. Installed when this machine has access to its private repository, otherwise skipped with a warning |
 | [local_web_search](https://github.com/GeorgeTheo99/local_web_search) | optional | Loopback web search / page retrieval broker on `:8889` (needs a personal Brave Search API key) |
 | [pi-jobs](https://github.com/GeorgeTheo99/pi-jobs) | optional | Scheduled, webhook-triggered and on-demand coding-agent jobs with a web UI on `:8790`; Pi's `jobs_*` tools manage them |
 
@@ -201,8 +200,7 @@ cd ~/local_code/pi-setup
 ./install.sh --minimal                # pi-shared only; no local services
 ./install.sh --with-omnigent          # also require native-Pi prerequisites (no session launch)
 # OR:
-./install.sh                          # pi-shared + model-gateway + browser-worker
-./install.sh --minimal --with-browser-worker # shared resources + rendered browsing
+./install.sh                          # pi-shared + model-gateway
 ./install.sh --update                 # update selected refs + re-run installers
 ```
 
@@ -254,13 +252,11 @@ completing gateway-enabled setup. Develop in isolated checkouts/profiles, not
 production module directories.
 
 ```bash
-pi-shared setup --mode direct --without-browser --plan
+pi-shared setup --mode direct --plan
 # Review, then run without --plan (or use --yes for explicit noninteractive approval).
 ```
 
-Direct mode selects shared resources and includes browser-worker by default;
-`--guided` offers a browser choice. Use `--without-browser`
-to omit browsing. It does not install model-gateway/oMLX,
+Direct mode selects shared resources only. It does not install model-gateway/oMLX,
 read a gateway catalog, or generate a gateway profile/model file. Native Pi
 retains authentication and model selection; pi-shared fills only missing
 `openai-codex` max-context overrides in native `models.json`, leaving existing
@@ -316,7 +312,7 @@ no `--mode` or `--guided` is needed. On an interactive input/output terminal,
 `--with existing-gateway`, `--mode existing-gateway`, or `--gateway-url` collects
 only missing endpoint/key-file references using plain input, then shows the plan
 for confirmation. Guided remote selection keeps native providers without asking
-again and skips browser, Omnigent, search, and recovery questions, retaining
+again and skips Omnigent, search, pi-jobs, and recovery questions, retaining
 explicit flags and saved/default choices. `--yes`, `--plan`, and non-TTY use
 never prompt for missing values; supply the flags or reuse a saved connection.
 
@@ -334,8 +330,7 @@ Repeated slashes (including trailing `//`), percent encoding, backslashes,
 whitespace, credentials, query strings, fragments, and ambiguous repeated
 terminal `/v1/v1` suffixes are rejected.
 
-This selects shared resources and browser-worker (omit browsing with
-`--without-browser`), **not a local gateway or oMLX**. Setup reads the remote
+This selects shared resources, **not a local gateway or oMLX**. Setup reads the remote
 `<base>/v1/models/canonical` catalog with your existing key and configures `pi models`
 and `pi <alias>`; it neither provisions credentials nor changes remote services,
 uses federation, downloads weights, or tests inference. Failed discovery leaves
@@ -532,10 +527,6 @@ bin/doctor --smoke-model sonnet         # opt into one real completion via pi-so
   metadata is still syntax-checked and reported as migratable, but shell wiring
   is no longer required. An explicitly selected pi-databricks overlay is required
   to load as a package when the generated profile is checked.
-- Before invoking the pinned browser-worker verifier, checks for installed uv
-  and Python 3.12 with `uv python find --no-python-downloads`. Missing prerequisites
-  fail without calling the operator's provisioning path; provisioning belongs
-  to the explicit installer. Verification runs with uv offline/downloads disabled.
 - Does not test model inference unless `--smoke-model` is explicitly passed;
   that opt-in requires a standalone `PI_OK` response. Browser execution is not
   tested. Source presence alone is not reported as installed/ready.
@@ -551,35 +542,15 @@ independent of both MCP backends. With the environment-doctor extension loaded,
 installed extension version; do not infer native-session readiness from adapter
 inventory. No inventory command changes registration or makes tools service-ready.
 
-### Browser dependency
+### Optional browser capabilities
 
-Normal installation includes the recommended browser-worker dependency. Its
-repository is private: setup checks access first with Git's own credential
-prompts disabled (stored Git credentials and loaded SSH keys are used; a custom
-SSH command, a locked keychain or a credential helper's own window can still
-ask), installs it when this
-machine has access, and otherwise skips it with a warning and continues;
-`browser_fetch`/`browser_inspect` are then unavailable, while web search and
-fetch are separate. It stays selected, so a later `pi-shared setup` or
-`pi-shared update` installs it once access exists; `pi-shared status` reports
-it as skipped, not failed. An installed worker whose repository later becomes
-inaccessible keeps its installed version on update: the update summary shows
-it as not updated, and `pi-shared status` repeats the warning until an update
-with access succeeds. `pi-shared setup --without-browser` stops trying to
-install a worker that was never installed. Its
-installer provisions the browser/runtime and a private, per-install
-`pi-production` token; users do not need an external API key or a token from
-another machine. After overlays complete, pi-setup verifies the worker and wires
-its URL/token **path** into the research configuration. No token value is stored
-in that configuration, and existing web-search endpoints are unchanged.
-
-The doctor checks the selected worker; an installed, enabled but broken dependency
-is a failure, not optional success. Unselected modules are not probed, even when
-present. `--minimal` skips recommended modules;
-`--minimal --with-browser-worker` installs only shared resources plus browsing.
-Explicitly deselected browser capability remains clearly marked `DISABLED`.
-The Databricks search shim stays on `8891`; browser-worker defaults to `8890`.
-Re-running the Databricks web hook preserves an independently enabled worker.
+`pi-setup` does not install `browser-worker` or download Chromium. `pi-shared`'s
+`web_search`/`web_fetch` (via `local_web_search`) and desktop browsing (via Peekaboo)
+are independent, and `pi-shared`'s optional `browser_fetch`/`browser_inspect` client
+stays silent when `browser-worker` is not configured. Separate local/private app
+testing (`app_inspect`/`app_test`) uses Playwright Chromium installed explicitly via
+`/setup browser`. Legacy `--without-browser` flags and pre-0.1.73 `browser-worker`
+receipt entries remain accepted as compatibility no-ops.
 
 ### Recovery
 
@@ -590,8 +561,6 @@ Re-running the Databricks web hook preserves an independently enabled worker.
 | `pi --launcher-list` shows no aliases | Configure a gateway/model catalog, then `pi --launcher-refresh`; before that `pi` behaves as stock Pi |
 | doctor: model catalog/profile missing | Re-run the overlay's model hook; it repairs artifacts even after activation succeeded. |
 | doctor: AI Dev Kit source or Python imports missing | Run `pi-databricks/setup.d/26-enterprise-runtime.sh`. |
-| Setup warns `browser-worker is private and this machine has no access to it; skipped` | Expected without access to its private repository; everything else is installed. Once this machine has access (stored Git credentials or a loaded SSH key), rerun `pi-shared setup` or `pi-shared update` to install it. The warning's `(git: …)` part shows Git's reason (for example an expired token). To stop trying, run `pi-shared setup --without-browser`. |
-| Browser-worker unavailable | Re-run the installer (or `browser-worker/install.sh`), then `pi-shared/bin/pi-browser-check`. Custom deployments can set `browserWorkerMcpUrl`/`browserWorkerTokenFile` or the corresponding environment overrides. |
 
 ## Overlays
 

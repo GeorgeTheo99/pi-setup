@@ -66,14 +66,14 @@ def test_default_noninteractive_plan_is_direct(isolated, capsys):
 
 
 @pytest.mark.parametrize("mode,expected", [
-    ("later", ["pi-shared", "browser-worker"]),
-    ("cloud", ["pi-shared", "model-gateway", "browser-worker"]),
-    ("local", ["pi-shared", "model-gateway", "browser-worker"]),
-    ("both", ["pi-shared", "model-gateway", "browser-worker"]),
+    ("later", ["pi-shared"]),
+    ("cloud", ["pi-shared", "model-gateway"]),
+    ("local", ["pi-shared", "model-gateway"]),
+    ("both", ["pi-shared", "model-gateway"]),
 ])
 def test_selected_modules_and_receipt(isolated, mode, expected):
     home, calls = isolated
-    assert cli.setup(options(mode=mode, without_browser=False)) == 0
+    assert cli.setup(options(mode=mode)) == 0
     receipt = json.loads(cli.state_path().read_text())
     assert receipt["modules"] == expected
     assert receipt["code_root"] == str(home / ".local/share/pi-shared/modules")
@@ -469,68 +469,47 @@ def test_update_refuses_to_drop_custom_pi_jobs_settings(isolated):
         cli.update_support.service_environment(cli.read_state())
 
 
-def _installer_skips_worker(monkeypatch, calls, skip):
-    """install.sh stand-in that reports browser-worker skipped for lack of access."""
-    def child(args, **kw):
-        calls.append((list(map(str, args)), kw))
-        path = kw.get("env", {}).get("PI_SETUP_UNAVAILABLE_FILE")
-        if path and skip["now"]:
-            Path(path).write_text("browser-worker\n")
-    monkeypatch.setattr(cli, "run", child)
-
-
-def test_worker_skipped_for_access_is_recorded_kept_selected_and_installed_later(isolated, monkeypatch, capsys):
+@pytest.mark.parametrize("legacy_extra", [
+    {"unavailable": ["browser-worker"]},
+    {"revisions": {"pi-shared": "a" * 40, "browser-worker": "b" * 40},
+     "services": {"browser-worker": {"path": "/Users/test/Library/LaunchAgents/com.local.mcp-browser-worker.plist",
+                                     "identity": "c" * 64}},
+     "not_updated": ["browser-worker"]},
+])
+def test_legacy_browser_worker_receipt_migrates_cleanly(isolated, legacy_extra):
     home, calls = isolated
-    skip = {"now": True}
-    _installer_skips_worker(monkeypatch, calls, skip)
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
+    assert cli.setup(options(mode="later")) == 0
     receipt = json.loads(cli.state_path().read_text())
-    assert receipt["modules"] == ["pi-shared", "browser-worker"] and receipt["unavailable"] == ["browser-worker"]
-    assert receipt["status"] == "module-checks-passed"
-    out = capsys.readouterr().out
-    assert "browser-worker  -  skipped: private repository not accessible" in out
-    assert not Path(calls[0][1]["env"]["PI_SETUP_UNAVAILABLE_FILE"]).exists()
-    # Status reports it as skipped, not as a selected module that is missing.
+    receipt["modules"] = ["pi-shared", "browser-worker"]
+    for key, value in legacy_extra.items():
+        if isinstance(value, dict) and isinstance(receipt.get(key), dict):
+            receipt[key] = {**receipt[key], **value}
+        else:
+            receipt[key] = value
+    cli.write_state(receipt)
+    migrated = cli.read_state()
+    assert migrated["modules"] == ["pi-shared"]
+    assert "browser-worker" not in migrated.get("revisions", {})
+    assert "browser-worker" not in migrated.get("services", {})
+    assert "unavailable" not in migrated and "not_updated" not in migrated
     calls.clear()
     assert cli.status() == 0
-    assert calls[0][0] == [str(ROOT / "bin/doctor"), "--module", "pi-shared", "--unavailable", "browser-worker"]
-    # A rerun neither asks again nor drops it: install.sh retries quietly.
+    assert calls[0][0] == [str(ROOT / "bin/doctor"), "--module", "pi-shared"]
     calls.clear()
-    assert cli.setup(options(mode=None, without_browser=None)) == 0
-    assert "browser-worker stays selected" in capsys.readouterr().out
-    assert calls[0][0][-1] == "--with-browser-worker"
-    assert json.loads(cli.state_path().read_text())["unavailable"] == ["browser-worker"]
-    # Once this machine has access, the next run installs it normally.
-    skip["now"] = False
-    assert cli.setup(options(mode=None, without_browser=None)) == 0
-    receipt = json.loads(cli.state_path().read_text())
-    assert receipt["modules"] == ["pi-shared", "browser-worker"] and "unavailable" not in receipt
-    calls.clear()
-    cli.status()
-    assert calls[0][0] == [str(ROOT / "bin/doctor"), "--module", "pi-shared", "--module", "browser-worker"]
-
-
-def test_failed_rerun_keeps_the_recorded_skip(isolated, monkeypatch):
-    home, calls = isolated
-    skip = {"now": True}
-    _installer_skips_worker(monkeypatch, calls, skip)
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
-
-    def fail(args, **kw):
-        raise subprocess.CalledProcessError(7, args)
-    monkeypatch.setattr(cli, "run", fail)
-    with pytest.raises(subprocess.CalledProcessError):
-        cli.setup(options(mode=None, without_browser=None))
-    receipt = json.loads(cli.state_path().read_text())
-    assert receipt["status"] == "incomplete" and receipt["unavailable"] == ["browser-worker"]
+    assert cli.setup(options(mode=None)) == 0
+    assert calls[0][0] == [str(ROOT / "install.sh"), "--minimal"]
+    persisted = json.loads(cli.state_path().read_text())
+    assert persisted["modules"] == ["pi-shared"]
+    assert "unavailable" not in persisted and "not_updated" not in persisted
 
 
 @pytest.mark.parametrize("key, label", [("unavailable", "unavailable"), ("not_updated", "not-updated")])
 @pytest.mark.parametrize("value", ["browser-worker", [], [{}], [None], ["pi-shared"],
                                    ["browser-worker", "browser-worker"], ["local_web_search"]])
-def test_receipt_rejects_invalid_unavailable_records(isolated, key, label, value):
-    cli.setup(options(mode="later", without_browser=False))
+def test_receipt_rejects_invalid_legacy_unavailable_records(isolated, key, label, value):
+    cli.setup(options(mode="later"))
     receipt = json.loads(cli.state_path().read_text())
+    receipt["modules"] = ["pi-shared", "browser-worker"]
     receipt[key] = value
     cli.write_state(receipt)
     with pytest.raises(RuntimeError, match=f"Invalid {label} module record"):
@@ -538,105 +517,23 @@ def test_receipt_rejects_invalid_unavailable_records(isolated, key, label, value
     assert len(isolated[1]) == 1  # doctor never ran
 
 
-def test_receipt_rejects_a_module_both_skipped_and_kept(isolated):
-    cli.setup(options(mode="later", without_browser=False))
+def test_receipt_rejects_a_legacy_module_both_skipped_and_kept(isolated):
+    cli.setup(options(mode="later"))
     receipt = json.loads(cli.state_path().read_text())
+    receipt["modules"] = ["pi-shared", "browser-worker"]
     cli.write_state({**receipt, "unavailable": ["browser-worker"], "not_updated": ["browser-worker"]})
     with pytest.raises(RuntimeError, match="both skipped and kept"):
         cli.read_state()
 
 
-def test_receipt_stays_readable_while_the_installer_runs_after_dropping_a_skipped_worker(isolated, monkeypatch):
-    home, calls = isolated
-    skip = {"now": True}
-    _installer_skips_worker(monkeypatch, calls, skip)
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
-    seen = []
-
-    def child(args, **kw):
-        # An interruption here leaves this receipt behind: it must stay valid.
-        seen.append(cli.read_state(allow_incomplete=True))
-    monkeypatch.setattr(cli, "run", child)
-    assert cli.setup(options(mode="later", without_browser=True)) == 0
-    assert seen[0]["status"] == "incomplete" and "unavailable" not in seen[0]
-    receipt = cli.read_state()
-    assert receipt["modules"] == ["pi-shared"] and "unavailable" not in receipt
-
-
-def test_explicit_without_browser_deselects_a_worker_that_was_never_installed(isolated, monkeypatch, capsys):
-    home, calls = isolated
-    skip = {"now": True}
-    _installer_skips_worker(monkeypatch, calls, skip)
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
-    calls.clear()
-    # Saved-settings rerun (no --mode): without the flag it stays selected ...
-    assert cli.setup(options(mode=None, without_browser=None)) == 0
-    assert calls[0][0][-1] == "--with-browser-worker"
-    calls.clear()
-    # ... and --without-browser stops the access probes for good.
-    assert cli.setup(options(mode=None, without_browser=True)) == 0
-    assert "--with-browser-worker" not in calls[0][0]
-    receipt = cli.read_state()
-    assert receipt["modules"] == ["pi-shared"] and "unavailable" not in receipt
-    calls.clear()
-    assert cli.setup(options(mode=None, without_browser=None)) == 0
-    assert "--with-browser-worker" not in calls[0][0]
-
-
-def test_explicit_without_browser_keeps_an_installed_worker(isolated, monkeypatch):
-    home, calls = isolated
-    skip = {"now": False}
-    _installer_skips_worker(monkeypatch, calls, skip)
-    monkeypatch.setattr(cli.update_support, "service_environment", lambda data: {})  # no real plist here
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
-    calls.clear()
-    assert cli.setup(options(mode=None, without_browser=True)) == 0
-    assert calls[0][0][-1] == "--with-browser-worker"  # removal requires uninstall
-    assert cli.read_state()["modules"] == ["pi-shared", "browser-worker"]
-
-
-def _installer_reports(monkeypatch, calls, report):
-    """install.sh stand-in that writes report["now"] to the no-access report file."""
-    def child(args, **kw):
-        calls.append((list(map(str, args)), kw))
-        path = kw.get("env", {}).get("PI_SETUP_UNAVAILABLE_FILE")
-        if path and report["now"]:
-            Path(path).write_text(report["now"])
-    monkeypatch.setattr(cli, "run", child)
-    monkeypatch.setattr(cli.update_support, "revisions", lambda root, modules: {m: "b" * 40 for m in modules})
-    monkeypatch.setattr(cli.update_support, "service_environment", lambda data: {})  # no real plist here
-
-
-def _installer_env(calls):
-    return [kw["env"] for command, kw in calls if command[0].endswith("install.sh")][-1]
-
-
-def test_setup_rerun_without_update_keeps_a_missed_update_recorded(isolated, monkeypatch):
-    home, calls = isolated
-    report = {"now": ""}
-    _installer_reports(monkeypatch, calls, report)
-    assert cli.setup(options(mode="later", without_browser=False)) == 0
-    assert json.loads(_installer_env(calls)["PI_SETUP_RECORDED_REVISIONS"]) == {}
-    report["now"] = "kept browser-worker\n"
-    assert cli.setup(options(mode=None, without_browser=None, update=True)) == 0
-    # install.sh may report only the last successfully installed revision as kept.
-    assert json.loads(_installer_env(calls)["PI_SETUP_RECORDED_REVISIONS"]) == {
-        "pi-shared": "b" * 40, "browser-worker": "b" * 40}
-    assert cli.read_state()["not_updated"] == ["browser-worker"]
-    # A plain rerun never contacts an existing checkout's repository: still not updated.
-    report["now"] = ""
-    calls.clear()
-    assert cli.setup(options(mode=None, without_browser=None)) == 0
-    assert "--update" not in calls[0][0]
-    assert cli.read_state()["not_updated"] == ["browser-worker"]
-    # An update with access clears it.
-    assert cli.setup(options(mode=None, without_browser=None, update=True)) == 0
-    assert "not_updated" not in cli.read_state()
-
-
-def test_report_naming_a_module_skipped_and_kept_writes_a_readable_receipt(isolated, monkeypatch):
-    home, calls = isolated
-    _installer_reports(monkeypatch, calls, {"now": "browser-worker\nkept browser-worker\n"})
-    assert cli.setup(options(mode="later", without_browser=False, update=True)) == 0
-    receipt = cli.read_state()
-    assert receipt["not_updated"] == ["browser-worker"] and "unavailable" not in receipt
+def test_without_browser_flag_remains_accepted_for_compatibility(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
+    ok = subprocess.run([sys.executable, str(ROOT / "bin/pi-shared"), "setup", "--plan", "--without-browser"],
+                        env=env, text=True, capture_output=True, timeout=10)
+    assert ok.returncode == 0, ok.stderr
+    assert "Modules: pi-shared" in ok.stdout
+    removed = subprocess.run([sys.executable, str(ROOT / "bin/pi-shared"), "setup", "--plan", "--with-browser"],
+                             env=env, text=True, capture_output=True, timeout=10)
+    assert removed.returncode == 2

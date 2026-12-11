@@ -69,7 +69,7 @@ def test_top_level_help_exposes_capabilities_and_next_steps(tmp_path):
     assert result.returncode == 0
     for text in (
         "Native providers", "Remote gateway", "Local gateway", "Local models (oMLX)",
-        "Browser automation", "Web search", "Omnigent checks", "Recovery guidance",
+        "Web search", "Scheduled agent jobs", "Omnigent checks", "Recovery guidance",
         "pi-shared setup --plan", "pi-shared setup --guided", "pi-shared setup -h",
         "pi-shared status", "pi-shared update --plan", "pi-shared uninstall --plan",
         "Help never runs setup", "Provider login", "pi models",
@@ -86,7 +86,6 @@ def test_setup_help_groups_all_options_and_explains_safety(tmp_path):
         "Model access": ["--with", "--mode", "--local"],
         "Remote gateway": ["--gateway-url", "--gateway-key-file", "--allow-private-http"],
         "Local models (oMLX)": ["--omlx", "--omlx-url"],
-        "Browser automation": ["--without-browser", "--with-browser"],
         "Web search": ["--search", "--with-search", "--search-url", "--search-key-file",
                        "--brave-key-file", "--decodo-key-file", "--search-port"],
         "Optional checks and guidance": ["--with-omnigent", "--without-omnigent", "--recovery"],
@@ -106,7 +105,7 @@ def test_setup_help_groups_all_options_and_explains_safety(tmp_path):
         assert text in result.stdout
 
 
-@pytest.mark.parametrize("example", range(14))
+@pytest.mark.parametrize("example", range(13))
 def test_every_setup_recipe_plans_from_an_empty_home(tmp_path, example):
     help_result = run_cli(tmp_path, "setup", "-h")
     assert help_result.returncode == 0
@@ -114,7 +113,7 @@ def test_every_setup_recipe_plans_from_an_empty_home(tmp_path, example):
     # Follow shell line continuations and expand only the documented HOME variable.
     recipes = [line.strip() for line in examples.replace("\\\n", "").splitlines()
                if line.strip().startswith("pi-shared setup ")]
-    assert len(recipes) == 14
+    assert len(recipes) == 13
     argv = shlex.split(recipes[example].replace("$HOME", str(tmp_path)))
     assert argv[0] == "pi-shared" and "--plan" in argv
     result = run_cli(tmp_path, *argv[1:])

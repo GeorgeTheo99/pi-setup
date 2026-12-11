@@ -101,7 +101,6 @@ def service_snapshot(modules, settings, omlx=None):
     if not label or any(c in label for c in "/\\\r\n"):
         raise RuntimeError("Invalid gateway service label")
     paths = {"model-gateway": gateway_dir / (label + ".plist"),
-             "browser-worker": agents / "com.local.mcp-browser-worker.plist",
              "local_web_search": agents / "com.local.mcp-websearch.plist",
              "pi-jobs": agents / "com.local.pi-jobs.plist"}
     selected = list(modules)
@@ -201,8 +200,6 @@ def service_environment(data):
         names.append("omlx")
     for name in names:
         saved = data.get("services", {}).get(name)
-        if saved is None and name in data.get("unavailable", []):
-            continue  # Skipped without repository access: no service installed yet.
         if not isinstance(saved, dict) or not isinstance(saved.get("path"), str):
             raise RuntimeError(f"No saved ownership for {name}; rerun setup to establish it")
         current = read_service(Path(saved["path"]), name)
@@ -226,8 +223,7 @@ def service_environment(data):
                 result["MODEL_GATEWAY_LOG_FILE"] = log
             else:
                 result["LOCAL_SEARCH_LOG_DIR"] = str(Path(log).parent)
-        # Browser preserves its complete installed environment itself. oMLX
-        # remains managed through Homebrew; neither environment is copied here.
+        # oMLX remains managed through Homebrew; its environment is not copied here.
     saved = check_tailnet_ownership(data)
     if saved:
         primary = read_service(Path(data["services"]["local_web_search"]["path"]), "local_web_search")

@@ -33,7 +33,6 @@ class Doctor:
         self.failed = 0
         self.passed = 0
         self.skipped = []
-        self.unavailable = []
         self.notes = []
         self.verbose = report.verbose()
         self.output = ""
@@ -74,8 +73,6 @@ class Doctor:
 
     def summary(self):
         skipped = f"; not selected: {', '.join(self.skipped)}" if self.skipped else ""
-        if self.unavailable:
-            skipped += f"; skipped (no repository access): {', '.join(self.unavailable)}"
         if self.failed:
             report.line("fail", f"{self.failed} check(s) failed, {self.passed} passed{skipped}")
         else:
@@ -131,10 +128,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", action="append", default=[], metavar="NAME")
     parser.add_argument("--overlay", action="append", default=[], metavar="DIRECTORY")
-    parser.add_argument("--unavailable", action="append", default=[], choices=["browser-worker"],
-                        help="Selected, but skipped because its private repository is not accessible from this machine")
-    parser.add_argument("--not-updated", action="append", default=[], choices=["browser-worker"],
-                        help="Installed, but its last update was skipped because its private repository is not accessible")
     parser.add_argument("--smoke-model", metavar="ALIAS")
     parser.add_argument("--require-catalog", action="store_true",
                         help="Require generated launchers/model profile even on a fresh direct-provider setup")
@@ -304,60 +297,8 @@ def main():
     elif gateway_selected and not cli_selected:
         doctor.warn("Generated model catalog not selected; direct Pi provider configuration remains available")
 
-    if "browser-worker" in args.unavailable and not (root / "browser-worker").is_dir():
-        doctor.unavailable.append("browser-worker")
-        doctor.warn("browser-worker skipped: its private repository is not accessible from this machine; "
-                    "browser_fetch/browser_inspect unavailable (web_search/web_fetch are separate)")
-    elif not selected("browser-worker") and "browser-worker" not in args.unavailable:
-        doctor.skip("browser-worker")
-    else:
-        if "browser-worker" in args.not_updated:
-            doctor.warn("browser-worker not updated: its private repository is not accessible from this machine; "
-                        "the installed version keeps running")
-        browser = shared / "bin/pi-browser-check"
-        worker_root = root / "browser-worker"
-        worker = worker_root / "scripts/browser-worker"
-        browser_selected = None
-        try:
-            research_path = home / ".pi/research/config.json"
-            research = json.loads(research_path.read_text()) if research_path.exists() else {}
-            if not isinstance(research, dict):
-                raise ValueError("research config must be an object")
-            enabled = research.get("browserWorkerEnabled", True)
-            if not isinstance(enabled, bool):
-                raise ValueError("browserWorkerEnabled must be boolean")
-            browser_selected = enabled
-        except (OSError, ValueError) as exc:
-            doctor.bad(f"Invalid browser selection configuration: {exc}")
-        installed_worker_selected = worker_root.exists() and browser_selected is True
-        if args.module and not worker_root.is_dir():
-            doctor.bad("browser-worker selected but missing")
-        if installed_worker_selected:
-            if not worker.is_file() or not os.access(worker, os.X_OK):
-                doctor.bad(f"Selected browser-worker control script is missing/non-executable; restore the checkout at {worker_root} and rerun the installer")
-            else:
-                # This pinned operator bootstraps Python even for `verify`.
-                # Fail before invoking it when that prerequisite is absent;
-                # diagnostics must not silently provision an interpreter.
-                offline = {**os.environ, "UV_PYTHON_DOWNLOADS": "never", "UV_OFFLINE": "true"}
-                if not shutil.which("uv"):
-                    doctor.bad("Browser verification requires installed uv/Python 3.12; run the explicit browser-worker installer to provision them")
-                elif doctor.command(["uv", "python", "find", "--no-python-downloads", "3.12"],
-                                    timeout=15, require_output=True, env=offline):
-                    doctor.command([str(worker), "verify"], timeout=90, env=offline)
-                else:
-                    doctor.bad("Browser Python 3.12 prerequisite unavailable; worker operator was not invoked (no provisioning)")
-        if browser.is_file():
-            doctor.command([sys.executable, str(browser)], timeout=10, optional=not installed_worker_selected)
-        elif installed_worker_selected:
-            doctor.bad("Browser readiness helper missing; update pi-shared and retry")
-        elif browser_selected is False:
-            doctor.warn("DISABLED: browser-worker is not selected; browser readiness helper missing")
-        else:
-            doctor.warn("Browser readiness helper missing; public browser capability has not been verified")
-
     for name in args.module:
-        if name not in {"pi-shared", "model-gateway", "local_web_search", "browser-worker", "pi-jobs"}:
+        if name not in {"pi-shared", "model-gateway", "local_web_search", "pi-jobs"}:
             doctor.warn(f"{name} has no built-in readiness check; use an explicitly selected overlay doctor")
     for overlay in args.overlay:
         overlay = overlay.expanduser().resolve()

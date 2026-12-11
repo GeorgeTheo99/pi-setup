@@ -41,12 +41,12 @@ def direct(isolated, monkeypatch):
     return home, calls
 
 
-@pytest.mark.parametrize("browser,search", [(False, False), (True, False), (True, True)])
-def test_direct_selection_receipt_and_status(direct, browser, search, capsys):
+@pytest.mark.parametrize("search", [False, True])
+def test_direct_selection_receipt_and_status(direct, search, capsys):
     home, calls = direct
-    cli.setup(options(mode="direct", without_browser=not browser, with_search=search))
+    cli.setup(options(mode="direct", with_search=search))
     data = cli.read_state()
-    modules = ["pi-shared"] + (["browser-worker"] if browser else []) + (["local_web_search"] if search else [])
+    modules = ["pi-shared"] + (["local_web_search"] if search else [])
     assert data["version"] == 2 and data["mode"] == "direct"
     assert data["modules"] == modules
     assert data["settings"]["PI_SHARED_DIRECT_ONLY"] == "1"
@@ -200,7 +200,7 @@ def test_direct_plans_are_read_only_even_without_tools(tmp_path):
     result = subprocess.run([sys.executable, str(source / "bin/pi-shared"), "setup", "--mode", "direct", "--plan"],
                             env={"HOME": str(home), "PATH": str(tmp_path)}, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    assert "Modules: pi-shared, browser-worker" in result.stdout
+    assert "Modules: pi-shared" in result.stdout
     assert "Direct-only policy" in result.stdout
     assert not list(home.iterdir()) and not list(source.rglob("__pycache__"))
 

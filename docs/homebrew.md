@@ -34,7 +34,7 @@ conflict; never use `brew link --overwrite` blindly.
 The command can also run from a trusted source checkout without Homebrew:
 
 ```bash
-./bin/pi-shared setup --mode later --without-browser --plan
+./bin/pi-shared setup --mode later --plan
 ```
 
 Source users must already have the prerequisites listed in the README. The
@@ -105,23 +105,20 @@ settings, prints the plan, and asks only for final approval. The 0.1.18+
 focused remote flow also collects missing endpoint/key-file references on a
 normal interactive terminal (see below). Other missing required inputs fail with
 actionable flag guidance. `--guided` explicitly opts into
-arrow-key menus for unspecified model access, browser, Omnigent, recovery, and
-search choices. Space toggles model-access additions in one checklist; Enter
+arrow-key menus for unspecified model access, Omnigent, recovery, search, and
+pi-jobs choices. Space toggles model-access additions in one checklist; Enter
 advances, Escape cancels. Explicit flags skip their questions. Reruns preserve
 owned services; they are not an uninstall workflow. Defaults remain unchanged.
-Browser rows below describe defaults, not mandatory installs. browser-worker's
-repository is private: it is installed when this machine has access to it, and
-otherwise skipped with a warning while the rest of setup completes. Package 0.1.16
-used the typed questionnaire; update to 0.1.17 or newer for this flow.
+Package 0.1.16 used the typed questionnaire; update to 0.1.17 or newer for this flow.
 
 | Choice | What setup selects | What still requires user configuration |
 |---|---|---|
-| Direct (0.1.8+) | Shared resources and browser-worker; native Pi providers, no gateway/oMLX | Native Pi `/login` or supported key and `/model`; inference remains untested |
-| Cloud | Shared resources, gateway, browser-worker (gateway-enabled) | Gateway provider onboarding; native Pi auth is separate |
+| Direct (0.1.8+) | Shared resources; native Pi providers, no gateway/oMLX | Native Pi `/login` or supported key and `/model`; inference remains untested |
+| Cloud | Shared resources and gateway (gateway-enabled) | Gateway provider onboarding; native Pi auth is separate |
 | Local | Same gateway-enabled modules; oMLX existing/install/guidance choice | Model selection/download, reviewed Pi/gateway route, actual inference test |
 | Both | Gateway-enabled cloud and local choices | Both sets of model configuration |
-| Later | Shared resources and browser-worker | Model/provider setup later |
-| Existing gateway | Shared resources and browser-worker; direct remote catalog connection, no local gateway/oMLX | Existing endpoint and private client key file; inference remains untested |
+| Later | Shared resources | Model/provider setup later |
+| Existing gateway | Shared resources; direct remote catalog connection, no local gateway/oMLX | Existing endpoint and private client key file; inference remains untested |
 
 `--with-omnigent` optionally requires Omnigent native-Pi prerequisites and the
 standard Pi profile. It does not install Omnigent, launch its server/session, or
@@ -135,13 +132,11 @@ pi-shared setup --mode cloud --with-omnigent --plan
 pi-shared setup --mode cloud --with-omnigent
 ```
 
-`--without-browser` omits browser-worker and its Chromium download. Without
-access to browser-worker's private repository, setup skips it with a warning
-(Git's own credential prompts are disabled) and keeps it selected: a later
-`setup` or `update` installs it once access exists, and `status` reports it as
-skipped; `setup --without-browser` then deselects it. This does
-not install the separate private `app_*` browser binaries: those are an optional
-Pi browser-capture prerequisite. Other optional features, such as PowerPoint
+Setup does not install `browser-worker` or the separate private `app_*` browser
+binaries (`app_inspect`/`app_test` use an optional Pi browser-capture Chromium
+cache; `/setup browser` provides the explicit dependency command). Legacy
+`--without-browser` flags and pre-0.1.73 `browser-worker` receipt entries are
+accepted as compatibility no-ops. Other optional features, such as PowerPoint
 preview (LibreOffice and Poppler), remain separately installed.
 
 Normal terminal setup ends with one `y/N` confirmation. Guided approval is a
@@ -157,7 +152,7 @@ flags instead on unsupported terminals.
 ```bash
 pi-shared setup --mode cloud --plan
 pi-shared setup --mode cloud --yes
-pi-shared setup --mode later --without-browser --yes
+pi-shared setup --mode later --yes
 pi-shared setup --local
 pi-shared setup --mode both --omlx guide --recovery guide --plan
 ```
@@ -191,11 +186,10 @@ point production profiles at development branches.
 
 ```bash
 pi-shared setup --mode direct --plan
-pi-shared setup --mode direct --without-browser --plan
 ```
 
-After reviewing the plan, `--yes` applies the selected modules. Browser selection,
-search opt-in and Omnigent prerequisites are unchanged. Direct mode adds no
+After reviewing the plan, `--yes` applies the selected modules. Search opt-in
+and Omnigent prerequisites are unchanged. Direct mode adds no
 model-gateway or oMLX, reads no gateway catalog, and creates no gateway profile
 or generated gateway `models.json`. It leaves native Pi authentication/model
 settings with Pi: `/login`, `/model`, or `pi --provider <provider> --model <model-id>`.
@@ -268,8 +262,6 @@ catalog discovery (`GET <base-path>/v1/models/canonical`), not inference. The sh
 `pi-gateway connect` helper configures the existing managed CLI/model outputs
 after bootstrap, respecting `PI_SHARED_CLI_OUT`. No local model-gateway/oMLX is
 installed or started; no remote service operations or federation are performed.
-Browser-worker remains selected unless `--without-browser` is given (installed
-when this machine has access to its private repository, otherwise skipped with a warning).
 
 A failed connection leaves the receipt incomplete. Rerun setup in
 `existing-gateway` mode to retry or explicitly refresh the catalog; saved
@@ -475,9 +467,9 @@ readiness. Use the component-specific checks for those capabilities.
   no competing `brew services start pi-shared` service. Only opt-in oMLX uses
   its upstream Homebrew service in this flow.
 
-The orchestration source/Pi runtime can be pinned for a release, but module refs
-currently include `main` (and a pinned browser-worker commit). A fresh install
-can therefore select newer module code than a prior one. Full-stack immutable
+The orchestration source/Pi runtime can be pinned for a release, while module
+refs include `main` (and pinned `pi-jobs` releases). A fresh install can
+therefore select newer module code than a prior one. Full-stack immutable
 release pinning and binary bottles are not claimed.
 
 ## Verification and release gate
@@ -485,7 +477,7 @@ release pinning and binary bottles are not claimed.
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests
 bash -n install.sh
-./bin/pi-shared setup --mode later --without-browser --plan
+./bin/pi-shared setup --mode later --plan
 ```
 
 The CLI suite isolates HOME and stubs all provisioning and model/service calls.
