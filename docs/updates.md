@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.75** pins pi-jobs **0.28.0**. Inbox triage can combine items from one job for
+manual review without closing the originals. Split a batch to restore its members, or resolve
+them together. Use `pi-jobs doctor --local` to diagnose startup and revision drift even if
+the service is down. The installer validates the LaunchAgent before replacement.
+
 Package **0.1.74** pins pi-jobs **0.27.1** (from 0.24.1). A failed item's page, the API and the
 CLI now say how it gets resolved: the kind of problem, what pi-jobs did about it by itself, what is
 left to do, and which other open failures share its cause. A failed release that is out can be
