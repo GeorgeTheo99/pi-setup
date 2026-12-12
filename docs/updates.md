@@ -24,6 +24,14 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.74** pins pi-jobs **0.27.1** (from 0.24.1). A failed item's page, the API and the
+CLI now say how it gets resolved: the kind of problem, what pi-jobs did about it by itself, what is
+left to do, and which other open failures share its cause. A failed release that is out can be
+checked again without releasing again (**Re-check**, also done automatically when another release
+or command job in the directory succeeds), and a release rebased through a conflict counts as out.
+Commands and releases run one at a time per directory across jobs. Also brings 0.25.0 (job folders,
+Chat organization, Jobs filtering and ordering) and 0.26.0 (agent handoff prompts and tmux Pi
+sessions).
 Package **0.1.73** removes the private `browser-worker` module from `pi-setup`: every module in
 `manifest.yaml` is now public, fresh setup/update runs no private-repository probes or warnings,
 legacy `browser-worker` entries in `~/.config/pi-shared/setup.json` migrate automatically on
