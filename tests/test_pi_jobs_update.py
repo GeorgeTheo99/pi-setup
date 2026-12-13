@@ -1,5 +1,7 @@
 """Offline pi-jobs stable delegation: real Git, local transport and a fake Node updater."""
+import hashlib
 import json
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -43,6 +45,11 @@ exec "$REAL_GIT" "$@"
     _exe(tools / "node", '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
+if sys.argv[1] == "--input-type=module":
+    assert sys.argv[-4] == ""  # updater's CLI checks process.argv[1] on import
+    assert Path(sys.argv[-3]).read_text() == "trusted bootstrap"
+    print("0.33.0", os.environ["LATEST"])
+    sys.exit(0)
 updater, action, dest, *args = sys.argv[1:]
 code = Path(updater).read_text()
 Path(os.environ["HOME"], "node-call").write_text(json.dumps([code, *sys.argv[1:]]))
@@ -98,6 +105,23 @@ def test_fresh_setup_and_legacy_update_bootstrap_exact_commit_then_use_installed
     assert _git(jobs, dest, "rev-parse", "HEAD") == env["LATEST"]
 
 
+def test_advisory_uses_pinned_selector_not_existing_code(jobs):
+    dest = clone(jobs)
+    (dest / "src/update.ts").write_text("untrusted")
+    result = _install(jobs, "--latest-pi-jobs")
+    assert result.returncode == 0 and result.stdout.strip() == "0.33.0", result
+    assert not jobs["call"].exists()
+
+
+def test_adoption_passes_the_approved_directory_to_the_selected_stable_release(jobs):
+    old = str(jobs["home"] / "old installation")
+    result = _install(jobs, "--only", "pi-jobs", PI_SETUP_PI_JOBS_AUTHORIZED=1, PI_SETUP_PI_JOBS_ADOPT=old)
+    assert result.returncode == 0, result.stderr
+    code, path, *args = json.loads(jobs["call"].read_text())
+    assert code == "installed updater" and not Path(path).parent.exists()
+    assert args == ["manage", str(jobs["dest"]), "0.32.0", "1", "--adopt", old]
+
+
 def test_existing_service_needs_approved_setup_for_reinstall(jobs):
     dest = clone(jobs)
     plist = jobs["home"] / "Library/LaunchAgents/com.local.pi-jobs.plist"
@@ -147,17 +171,28 @@ def test_manage_failure_stops_install_without_fallback_or_doctor(jobs):
     assert not (jobs["home"] / "doctor-args").exists()
 
 
-@pytest.mark.parametrize("version", [None, "OLD", "LATEST", "remote"])
+@pytest.mark.parametrize("version", [None, "OLD", "LATEST", "remote", "wrong-owner"])
 def test_cli_update_plan_only_uses_installed_local_updater(jobs, version):
     dest, home = jobs["dest"], jobs["home"]
     remote = version == "remote"
     if version:
-        clone(jobs, "LATEST" if remote else version)
+        clone(jobs, "OLD" if version == "OLD" else "LATEST")
+    services = {}
+    if not remote:
+        path = home / "Library/LaunchAgents/com.local.pi-jobs.plist"
+        path.parent.mkdir(parents=True)
+        service = {"Label": "com.local.pi-jobs", "WorkingDirectory": str(dest),
+                   "ProgramArguments": ["/node", "src/main.ts"]}
+        path.write_bytes(plistlib.dumps(service))
+        path.chmod(0o600)
+        identity = hashlib.sha256(json.dumps(service, sort_keys=True).encode()).hexdigest()
+        services["pi-jobs"] = {"path": str(path), "identity": "0" * 64 if version == "wrong-owner" else identity}
     receipt = home / ".config/pi-shared/setup.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text(json.dumps({
         "version": 2, "status": "module-checks-passed", "settings": {}, "agent_dir": str(home / "agent"),
         "cli_file": str(home / "cli"), "code_root": str(dest.parent),
+        "services": services,
         "modules": ["pi-shared"] if remote else ["pi-shared", "pi-jobs"],
         "pi_jobs": {"kind": "remote", "url": "https://jobs.example.org"} if remote else
                    {"kind": "local", "url": "http://127.0.0.1:8790"},
@@ -174,7 +209,8 @@ def test_cli_update_plan_only_uses_installed_local_updater(jobs, version):
                                                         "plan", str(dest), "0.32.0", "1"]
     else:
         assert not jobs["call"].exists()
-        assert ("bootstrap needed" in result.stdout) == (not remote)
+        assert ("bootstrap needed" in result.stdout) == (version in (None, "OLD"))
+        assert ("ownership differ" in result.stdout) == (version == "wrong-owner")
     if not version:
         assert not dest.parent.exists()
     elif version == "OLD":

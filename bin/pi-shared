@@ -284,6 +284,38 @@ def collect_components(args, previous, interactive):
         args.recovery = previous.get("recovery")
 
 
+def adopt_jobs(args, previous, directory):
+    """Add only the server to an existing setup. Keep all unrelated selections and checks intact."""
+    root = Path(previous["code_root"])
+    print(f"Adopt the existing pi-jobs LaunchAgent from {directory} into {root / 'pi-jobs'}.")
+    print("  Only pi-jobs will be installed. Keep the old checkout, state, proxy settings and client connection.")
+    print("  Requires an idle server and an unmodified supported release. Back up state before proceeding.")
+    if args.plan:
+        return 0
+    if platform.system() != "Darwin":
+        raise RuntimeError("Service setup currently supports macOS only.")
+    if not args.yes and (not sys.stdin.isatty() or input("Apply this plan? [y/N] ").strip().lower() not in {"y", "yes"}):
+        print("Cancelled; no installation changes made.")
+        return 0
+    with update_lock():
+        if read_state() != previous or pi_jobs_setup.unowned_server(previous) != directory:
+            raise RuntimeError("Setup or the pi-jobs installation changed; preview adoption again")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SHARED_", "PI_SETUP_", "PI_JOBS_"))}
+        env.update(PI_SETUP_CODE_ROOT=str(root), PI_SHARED_AGENT_DIR=previous["agent_dir"],
+                   PI_SETUP_NO_SHELL_RC="1", PI_SETUP_PI_JOBS_AUTHORIZED="1", PI_SETUP_PI_JOBS_ADOPT=directory)
+        run([ROOT / "install.sh", "--only", "pi-jobs"], env=env)
+        service = update_support.private_plist(pi_jobs_setup.plist_path())
+        if service.get("WorkingDirectory") != str(root / "pi-jobs") or service.get("Label") != pi_jobs_setup.LABEL:
+            raise RuntimeError("pi-jobs did not switch to the managed installation; ownership not recorded")
+        previous["modules"].append("pi-jobs")
+        previous["pi_jobs"] = {"kind": "local", "url": pi_jobs_setup.LOCAL_URL}
+        previous.setdefault("services", {}).update(update_support.service_snapshot(["pi-jobs"], {}))
+        previous.setdefault("revisions", {}).update(update_support.revisions(root, ["pi-jobs"]))
+        write_state(previous)
+    print("pi-jobs is now managed. Use pi-shared update or pi-jobs update.")
+    return 0
+
+
 def setup(args):
     guided = getattr(args, "guided", False)
     if guided and args.yes:
@@ -298,6 +330,20 @@ def setup(args):
     if state_path().is_symlink():
         raise RuntimeError("Refusing unsafe setup state file.")
     previous = read_state(allow_incomplete=True) if state_path().exists() else None
+    if getattr(args, "pi_jobs_adopt", False):
+        if getattr(args, "pi_jobs", None) != "local":
+            raise RuntimeError("--pi-jobs-adopt requires --pi-jobs local")
+        directory = pi_jobs_setup.unowned_server(previous)
+        if not directory:
+            raise RuntimeError("No independent local pi-jobs LaunchAgent to adopt")
+        if previous and previous.get("status") == "module-checks-passed" and previous.get("version") == 2:
+            if (guided or any(getattr(args, key, None) for key in (
+                    "access", "mode", "local", "omlx", "omlx_url", "gateway_url", "gateway_key_file", "allow_private_http",
+                    "search", "with_search", "search_url", "search_key_file", "decodo_key_file", "search_port",
+                    "recovery", "update", "pi_jobs_token_file")) or args.with_omnigent is not None):
+                raise RuntimeError("Adopt pi-jobs separately: pi-shared setup --pi-jobs local --pi-jobs-adopt --plan")
+            pi_jobs_setup.check_adoption(Path(previous["code_root"]), previous)
+            return adopt_jobs(args, previous, directory)
     if args.gateway_url is not None:
         if args.mode not in {None, "existing-gateway"}:
             raise RuntimeError("--gateway-url conflicts with --mode other than existing-gateway; use --with direct to compose.")
@@ -394,7 +440,7 @@ def setup(args):
 
     # pi-jobs' installer recovers its own settings from its LaunchAgent; a calling
     # shell's PI_JOBS_* must not silently override them.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PI_JOBS_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_JOBS_", "PI_SETUP_PI_JOBS_"))}
     if previous:
         # A rerun preserves selected paths and policy, not a reset to defaults.
         for key, value in previous.get("settings", {}).items():
@@ -471,6 +517,9 @@ def setup(args):
                 raise KeyboardInterrupt
             raise RuntimeError(f"A pi-jobs LaunchAgent installed outside setup runs from {adopt}. Add --pi-jobs-adopt "
                                "to let setup rebuild it from the managed module (jobs, tokens and proxy host names are kept).")
+    if adopt:
+        pi_jobs_setup.check_adoption(code_root, previous)
+        env["PI_SETUP_PI_JOBS_ADOPT"] = adopt
     flags += [f"--with-{m}" for m in modules[1:]]
     if args.update:
         flags.append("--update")
@@ -548,6 +597,8 @@ def setup(args):
         current = read_state(allow_incomplete=True) if state_path().exists() else None
         if current != previous:
             raise RuntimeError("Setup receipt changed during approval; rerun to review the current selection.")
+        if args.pi_jobs_selection["kind"] == "local" and pi_jobs_setup.unowned_server(previous) != adopt:
+            raise RuntimeError("The pi-jobs installation changed during approval; rerun setup")
         args.previous_services = previous.get("services", {}) if previous else {}
         args.previous_omlx_version = previous.get("omlx_version") if previous else None
         args.previous_revisions = previous.get("revisions", {}) if previous else {}
@@ -602,7 +653,8 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
     try:
         search_setup.apply(args.search_selection, args.search_secrets, env)
         args.search_secrets.clear()
-        jobs_backup = pi_jobs_setup.apply(pi_jobs, pi_jobs_secrets)
+        if "PI_SETUP_PI_JOBS_ADOPT" not in env:
+            jobs_backup = pi_jobs_setup.apply(pi_jobs, pi_jobs_secrets)
         pi_jobs_secrets.clear()
         if pi_jobs["kind"] == "local":
             # Setup checked ownership/adoption and received approval, even with --update.
@@ -907,11 +959,16 @@ def update(args):
         print("  Update owned CLI/runtime; apply changed selected services; refresh dependencies/shortcuts; verify.")
         print("  No LLM model downloads or provider calls. Affected services may restart; there is no whole-update rollback.")
         migrate_mcp(data["agent_dir"], dry_run=True)
+    # Run once, including when a previous CLI re-execs this one after a package upgrade.
+    managed_jobs = (args.plan or args.modules_only) and pi_jobs_setup.update_advice(data, ROOT, plan=args.plan)
     if args.plan:
-        if "pi-jobs" in data["modules"]:
+        if managed_jobs:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SETUP_", "PI_SHARED_", "PI_JOBS_"))}
             env["PI_SETUP_CODE_ROOT"] = data["code_root"]
-            run([ROOT / "install.sh", "--plan-pi-jobs"], env=env)
+            try:
+                run([ROOT / "install.sh", "--plan-pi-jobs"], env=env)
+            except (OSError, subprocess.CalledProcessError):
+                print("  ! pi-jobs: stable check unavailable; resolve any checkout warnings before updating.")
         return 0
     if not reexec:
         print()
@@ -1073,7 +1130,7 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.81")
+    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.82")
     commands = parser.add_subparsers(dest="command", required=True, title="Commands")
     commands.add_parser("peekaboo", help="Standalone opt-in native macOS CLI: plan, status, apply, check")
     commands.add_parser("capability", help="Bounded /setup capability plans, missing-only scaffolds and explicit checks")

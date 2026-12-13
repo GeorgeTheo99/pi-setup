@@ -25,6 +25,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
 
+Package **0.1.82** [explains skipped pi-jobs updates](#when-pi-jobs-doesnt-update),
+checks for CLI and service mismatches, and supports explicit adoption of an
+independent server without reinstalling other modules. Its trusted bootstrap
+uses pi-jobs **0.33.0**; the stable channel remains independent.
+
 Package **0.1.81** switches locally managed pi-jobs from a fixed tag to the
 [stable release channel](#local-pi-jobs-stable-updates). New compatible pi-jobs
 releases no longer need a pi-setup release.
@@ -397,7 +402,36 @@ Fresh and older installations without `src/update.ts` bootstrap just that file
 from the manifest's pinned commit in the official pi-jobs repository. The
 bootstrap commit pins the updater, not the release to install. Subsequent runs
 use the tracked updater from the clean, origin-checked module checkout. A plan
-never bootstraps or changes the checkout.
+never changes the checkout.
+
+### When pi-jobs doesn't update
+
+`pi-shared update` and `pi-shared update --plan` compare the receipt, private
+LaunchAgent, loaded service, local health response and CLI selected by PATH.
+A separate installation isn't an update target. Its stable-version lookup uses
+the pinned selector in a temporary directory, **not** its checkout or CLI. No
+client credentials are needed. Lookup failures don't block other modules.
+Use `type -a pi-jobs` to check for a stale CLI. A remote client by itself is
+not evidence of a local installation.
+
+For an independent server, use `./bin/pi-jobs update --check` and
+`./bin/pi-jobs update` in the server checkout (0.32.0 or later). Earlier
+versions need the standalone upgrade described in the pi-jobs README or
+explicit adoption. To preview **only** adoption on a configured Mac:
+
+```sh
+pi-shared setup --pi-jobs local --pi-jobs-adopt --plan
+```
+
+This preview is offline. Check the paths, wait for idle and back up state.
+Replace `--plan` with `--yes` to approve. The selected compatible release must
+support safe adoption. It verifies the running agent, original runtime and
+dependencies for rollback. It requires an absent managed checkout and preserves
+the old checkout, client config, state directory and proxy settings. It checks
+for work before and after stopping, backs up SQLite, and checks health before
+switching the CLI. Legacy servers cannot drain writes; avoid starting new work.
+Remote selections, unknown owners and conflicting destinations require manual
+reconciliation; ordinary updates never approve adoption.
 
 ## Unified CLI refresh
 

@@ -82,6 +82,32 @@ def test_update_uses_saved_selection_and_paths_not_calling_environment(saved, mo
     assert cli.read_state()["revisions"]["pi-shared"] == "b" * 40
 
 
+@pytest.mark.parametrize("plan", [True, False])
+def test_unmanaged_server_is_advisory_even_offline(saved, monkeypatch, capsys, plan):
+    home, calls, data = saved
+    directory = home / "independent"
+    directory.mkdir()
+    (directory / "package.json").write_text('{"name":"pi-jobs","version":"0.24.0"}')
+    path = _pi_jobs_plist(home, str(directory))
+    before = path.read_bytes()
+    monkeypatch.setattr(cli.pi_jobs_setup, "_running", lambda _: "0.24.0")
+    def offline(root):
+        raise OSError("private diagnostic")
+    monkeypatch.setattr(cli.pi_jobs_setup, "_latest", offline)
+    monkeypatch.setenv("PI_SETUP_PI_JOBS_ADOPT", str(directory))
+    assert cli.update(args(plan=plan)) == 0
+    out = capsys.readouterr().out
+    assert "independently installed" in out and "0.24.0" in out and "--pi-jobs-adopt --plan" in out
+    assert "Latest compatible stable: unavailable" in out and "private diagnostic" not in out
+    assert path.read_bytes() == before and cli.read_state()["modules"] == data["modules"]
+    if plan:
+        assert not calls
+    else:
+        command, options = calls[0]
+        assert command[-3:] == ["--update-changed", "--only", "pi-shared"]
+        assert "PI_SETUP_PI_JOBS_ADOPT" not in options["env"]
+
+
 def test_local_pi_jobs_modules_only_checks_owner_and_records_revision(saved, monkeypatch):
     home, calls, data = saved
     data["modules"].append("pi-jobs")

@@ -42,7 +42,8 @@ while [ $# -gt 0 ]; do
     --minimal) MINIMAL=1 ;;
     --update) UPDATE=1 ;;
     --update-changed) UPDATE=1; UPDATE_CHANGED=1 ;;
-    --plan-pi-jobs) PLAN_PI_JOBS=1 ;; # internal: pi-shared update --plan
+    --latest-pi-jobs) PLAN_PI_JOBS=1; JOBS_ACTION=latest ;;
+    --plan-pi-jobs) PLAN_PI_JOBS=1; JOBS_ACTION=plan ;; # internal: pi-shared update --plan
     --only) shift; ONLY_MODULES="${1:?--only requires comma-separated module names}" ;;
     --with-omnigent) REQUIRE_OMNIGENT=1 ;;
     --with-*) WITH_MODULES+=("${1#--with-}") ;;
@@ -274,10 +275,15 @@ pi_jobs_stable() (
   [ "$repo" = https://github.com/GeorgeTheo99/pi-jobs.git ] || die "Unexpected pi-jobs stable repository"
   [[ "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$api" =~ ^[1-9][0-9]*$ ]] || die "Invalid pi-jobs minimum_version or api_version"
   if [ "$action" = plan ]; then export GIT_OPTIONAL_LOCKS=0; fi
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
+  local adopt=""
+  if [ "$action" = manage ] && [ "$UPDATE_CHANGED" -eq 0 ] && [ "${PI_SETUP_PI_JOBS_AUTHORIZED:-0}" = 1 ]; then
+    adopt="${PI_SETUP_PI_JOBS_ADOPT:-}"
+  fi
+  if [ "$action" != latest ] && { [ -e "$dest" ] || [ -L "$dest" ]; }; then
+    [ -z "$adopt" ] || die "Managed pi-jobs destination already exists; reconcile it before adoption"
     verify_checkout "$repo" "$dest"
   fi
-  if [ -e "$updater" ] || [ -L "$updater" ]; then
+  if [ "$action" != latest ] && { [ -e "$updater" ] || [ -L "$updater" ]; }; then
     # A clean status alone doesn't exclude an ignored file or symlink.
     [ -f "$updater" ] && [ ! -L "$dest/src" ] && [ ! -L "$updater" ] || die "Unsafe pi-jobs updater"
     blob="$(git -C "$dest" rev-parse --verify HEAD:src/update.ts)" || die "Untracked pi-jobs updater"
@@ -293,6 +299,26 @@ pi_jobs_stable() (
     git init -q --bare "$tmp" || die "Cannot initialize pi-jobs bootstrap repository"
     git -C "$tmp" fetch -q --no-tags --depth=1 "$repo" "$revision" || die "Cannot fetch pi-jobs bootstrap commit"
     git -C "$tmp" show "$revision:src/update.ts" >"$updater" || die "Cannot extract pi-jobs updater"
+  fi
+  if [ "$action" = latest ] || [ -n "$adopt" ]; then
+    # Use the pinned selector, never code from an independent installation.
+    local selected
+    selected="$(node --input-type=module -e '
+      // Leave argv[1] empty so importing update.ts cannot invoke its CLI.
+      const [, , file, minimum, api] = process.argv;
+      import { pathToFileURL } from "node:url";
+      const {resolveRelease} = await import(pathToFileURL(file));
+      const release = resolveRelease("0.0.0", { minimum, api: Number(api) });
+      console.log(release.latest, release.revision);
+    ' "" "$updater" "$minimum" "$api")" || die "Cannot resolve stable pi-jobs"
+    [[ "$selected" =~ ^[0-9]+\.[0-9]+\.[0-9]+\ [0-9a-f]{40}$ ]] || die "Invalid stable pi-jobs release"
+    if [ "$action" = latest ]; then printf '%s\n' "${selected% *}"; return; fi
+    # The 0.32 bootstrap predates safe adoption. Never give it --setup on an independent server.
+    revision="${selected#* }"
+    git -C "$tmp" fetch -q --no-tags --depth=1 "$repo" "$revision" || die "Cannot fetch pi-jobs release"
+    git -C "$tmp" show "$revision:src/update.ts" >"$updater" || die "Cannot extract stable pi-jobs updater"
+    node "$updater" manage "$dest" "$minimum" "$api" --adopt "$adopt"
+    return
   fi
   set -- "$action" "$dest" "$minimum" "$api"
   # Only approved setup may adopt an existing agent. Direct fresh installs
@@ -461,7 +487,7 @@ rows="$(parse_manifest "$MANIFEST")" || die "Invalid module manifest"
 if [ "$PLAN_PI_JOBS" -eq 1 ]; then
   while IFS=$'\t' read -r name repo ref tier minimum api revision; do
     if [ "$name" = pi-jobs ] && [ "$ref" = stable ]; then
-      pi_jobs_stable plan "$repo" "$minimum" "$api" "$revision"
+      pi_jobs_stable "$JOBS_ACTION" "$repo" "$minimum" "$api" "$revision"
     fi
   done <<< "$rows"
   exit 0

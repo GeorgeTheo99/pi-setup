@@ -445,6 +445,48 @@ def test_an_independent_pi_jobs_server_is_only_taken_over_explicitly(isolated, c
     assert cli.setup(options(mode=None, pi_jobs="local")) == 0
 
 
+def test_existing_setup_adopts_only_jobs_after_preview(isolated, monkeypatch):
+    home, calls = isolated
+    cli.setup(options())
+    original = cli.read_state()
+    calls.clear()
+    old = str(home / "independent")
+    _pi_jobs_plist(home, old)
+    target = Path(original["code_root"]) / "pi-jobs"
+    client = home / ".config/pi-jobs/client.json"
+    client.parent.mkdir()
+    client.write_text("untouched")
+    args = options(mode=None, pi_jobs="local", pi_jobs_adopt=True, recovery=None, with_omnigent=None)
+    args.plan = True
+    assert cli.setup(args) == 0 and not calls and cli.read_state() == original
+    args.plan = False
+
+    def install(command, env):
+        assert command[1:] == ["--only", "pi-jobs"]
+        assert env["PI_SETUP_PI_JOBS_ADOPT"] == old
+        _pi_jobs_plist(home, str(target))
+    monkeypatch.setattr(cli, "run", install)
+    assert cli.setup(args) == 0
+    assert client.read_text() == "untouched"
+    updated = cli.read_state()
+    assert updated["modules"] == [*original["modules"], "pi-jobs"]
+    assert "pi-jobs" in updated["services"]
+    for key in original.keys() - {"modules", "pi_jobs", "services", "revisions"}:
+        assert original[key] == updated[key]
+
+
+def test_adoption_does_not_create_an_absent_server_or_replace_a_checkout(isolated):
+    home, calls = isolated
+    args = options(pi_jobs="local", pi_jobs_adopt=True)
+    with pytest.raises(RuntimeError, match="No independent"):
+        cli.setup(args)
+    _pi_jobs_plist(home)
+    (home / ".local/share/pi-shared/modules/pi-jobs").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="already exists"):
+        cli.setup(args)
+    assert not calls
+
+
 def test_a_managed_pi_jobs_server_stays_tracked_and_blocks_remote(isolated):
     home, calls = isolated
     _pi_jobs_plist(home)
