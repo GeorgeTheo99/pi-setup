@@ -30,6 +30,7 @@ MANIFEST="$SETUP_DIR/manifest.yaml"
 MINIMAL=0
 UPDATE=0
 UPDATE_CHANGED=0
+PLAN_PI_JOBS=0
 ONLY_MODULES=""
 REQUIRE_OMNIGENT=0
 declare -a WITH_MODULES=()
@@ -41,6 +42,7 @@ while [ $# -gt 0 ]; do
     --minimal) MINIMAL=1 ;;
     --update) UPDATE=1 ;;
     --update-changed) UPDATE=1; UPDATE_CHANGED=1 ;;
+    --plan-pi-jobs) PLAN_PI_JOBS=1 ;; # internal: pi-shared update --plan
     --only) shift; ONLY_MODULES="${1:?--only requires comma-separated module names}" ;;
     --with-omnigent) REQUIRE_OMNIGENT=1 ;;
     --with-*) WITH_MODULES+=("${1#--with-}") ;;
@@ -71,7 +73,7 @@ note() {
 }
 
 QUIET_LOG=""
-if [ "$COMPACT" -eq 1 ]; then
+if [ "$COMPACT" -eq 1 ] && [ "$PLAN_PI_JOBS" -eq 0 ]; then
   QUIET_LOG="$(mktemp "${TMPDIR:-/tmp}/pi-setup.XXXXXX")" || die "Cannot create a private step log"
   trap 'rm -f "$QUIET_LOG"' EXIT
 fi
@@ -107,13 +109,13 @@ if Path(sys.argv[1]).expanduser().resolve() != Path(sys.argv[2]).resolve():
     raise SystemExit("--with-omnigent requires the standard ~/.pi/agent profile; no configuration was changed.")
 PY
 fi
-command -v pi >/dev/null || die "the Pi CLI is not on PATH — install Pi first (see README prerequisites), then re-run"
+[ "$PLAN_PI_JOBS" -eq 1 ] || command -v pi >/dev/null || die "the Pi CLI is not on PATH — install Pi first (see README prerequisites), then re-run"
 
 # ---------------------------------------------------------------------------
 # Manifest parsing (python3 stdlib only — no yaml dependency for the installer)
 # ---------------------------------------------------------------------------
 parse_manifest() {
-  # Emits: name<TAB>repo<TAB>ref<TAB>tier per module.
+  # Emits name, repo, ref, tier and (for pi-jobs stable) updater settings.
   python3 - "$1" <<'PY'
 import re, sys
 
@@ -150,7 +152,14 @@ for name, mod in modules.items():
     repo, ref, tier = mod.get('repo', ''), mod.get('ref', 'main'), mod.get('tier', 'optional')
     if not repo or not ref or tier not in {'required', 'recommended', 'optional'} or any('\t' in v for v in (repo, ref, tier)):
         raise SystemExit(f"Invalid module {name} in {path}")
-    print(f"{name}\t{repo}\t{ref}\t{tier}")
+    fields = [name, repo, ref, tier]
+    if name == 'pi-jobs' and ref == 'stable':
+        for key in ('minimum_version', 'api_version', 'bootstrap_revision'):
+            value = mod.get(key) or '-'
+            if '\t' in value:
+                raise SystemExit(f"Invalid {key} in {path}")
+            fields.append(value)
+    print('\t'.join(fields))
 PY
 }
 
@@ -181,15 +190,20 @@ print(json.loads(os.environ.get(sys.argv[1]) or '{}').get(sys.argv[2], ''))
 PY
 }
 
+verify_checkout() {
+  local repo="$1" dest="$2" top origin status
+  top="$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null)" || die "$dest is not a Git worktree"
+  [ "$(cd "$dest" && pwd -P)" = "$(cd "$top" && pwd -P)" ] || die "$dest is not a repository root"
+  origin="$(git -C "$dest" remote get-url origin)" || die "$dest has no origin"
+  [ "$origin" = "$repo" ] || die "$dest origin does not match manifest; reconcile it manually (no changes made)"
+  status="$(git -C "$dest" status --porcelain --untracked-files=all)" || die "$dest worktree status check failed"
+  [ -z "$status" ] || die "$dest has local changes; commit/stash them before installing"
+}
+
 checkout_repo() {
-  local repo="$1" dest="$2" ref="$3" fresh=0 top origin target branch='' head current status
+  local repo="$1" dest="$2" ref="$3" fresh=0 target branch='' head current
   if [ -e "$dest" ] || [ -L "$dest" ]; then
-    top="$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null)" || die "$dest is not a Git worktree"
-    [ "$(cd "$dest" && pwd -P)" = "$(cd "$top" && pwd -P)" ] || die "$dest is not a repository root"
-    origin="$(git -C "$dest" remote get-url origin)" || die "$dest has no origin"
-    [ "$origin" = "$repo" ] || die "$dest origin does not match manifest; reconcile it manually (no changes made)"
-    status="$(git -C "$dest" status --porcelain --untracked-files=all)" || die "$dest worktree status check failed"
-    [ -z "$status" ] || die "$dest has local changes; commit/stash them before installing"
+    verify_checkout "$repo" "$dest"
     if [ "$UPDATE" -eq 1 ]; then
       detail "Fetching $(basename "$dest")..."
       git -C "$dest" fetch -q --prune --tags origin '+refs/heads/*:refs/remotes/origin/*' || die "$dest fetch failed; installer not run"
@@ -249,9 +263,58 @@ checkout_repo() {
   [ "$(git -C "$dest" rev-parse HEAD)" = "$target" ] || die "$dest revision verification failed"
 }
 
+# Stable is a pi-jobs release policy, not a branch. Never change its checkout
+# here: the updater owns release selection, activation and rollback.
+pi_jobs_stable() (
+  local action="$1" repo="$2" minimum="$3" api="$4" revision="$5" tmp blob
+  local dest="$CODE_ROOT/pi-jobs" plist="$HOME/Library/LaunchAgents/com.local.pi-jobs.plist"
+  [[ "$dest" = /* ]] || dest="$PWD/$dest"
+  local updater="$dest/src/update.ts"
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+  [ "$repo" = https://github.com/GeorgeTheo99/pi-jobs.git ] || die "Unexpected pi-jobs stable repository"
+  [[ "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$api" =~ ^[1-9][0-9]*$ ]] || die "Invalid pi-jobs minimum_version or api_version"
+  if [ "$action" = plan ]; then export GIT_OPTIONAL_LOCKS=0; fi
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    verify_checkout "$repo" "$dest"
+  fi
+  if [ -e "$updater" ] || [ -L "$updater" ]; then
+    # A clean status alone doesn't exclude an ignored file or symlink.
+    [ -f "$updater" ] && [ ! -L "$dest/src" ] && [ ! -L "$updater" ] || die "Unsafe pi-jobs updater"
+    blob="$(git -C "$dest" rev-parse --verify HEAD:src/update.ts)" || die "Untracked pi-jobs updater"
+    [ "$(git -C "$dest" hash-object --no-filters src/update.ts)" = "$blob" ] || die "Modified pi-jobs updater"
+  elif [ "$action" = plan ]; then
+    log "pi-jobs stable (>= $minimum, API $api): bootstrap needed on update"
+    return 0
+  else
+    [[ "$revision" =~ ^[0-9a-fA-F]{40}$ ]] || die "Invalid pi-jobs bootstrap_revision; expected a full commit SHA"
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/pi-jobs-update.XXXXXX")" || die "Cannot create pi-jobs bootstrap directory"
+    trap 'rm -rf "$tmp"' EXIT
+    updater="$tmp/update.ts"
+    git init -q --bare "$tmp" || die "Cannot initialize pi-jobs bootstrap repository"
+    git -C "$tmp" fetch -q --no-tags --depth=1 "$repo" "$revision" || die "Cannot fetch pi-jobs bootstrap commit"
+    git -C "$tmp" show "$revision:src/update.ts" >"$updater" || die "Cannot extract pi-jobs updater"
+  fi
+  set -- "$action" "$dest" "$minimum" "$api"
+  # Only approved setup may adopt an existing agent. Direct fresh installs
+  # can create one; routine --update-changed never gets setup privileges.
+  if [ "$action" = manage ] && [ "$UPDATE_CHANGED" -eq 0 ]; then
+    if [ "${PI_SETUP_PI_JOBS_AUTHORIZED:-0}" = 1 ] ||
+        { [ "$UPDATE" -eq 0 ] && [ ! -e "$plist" ] && [ ! -L "$plist" ]; }; then
+      set -- "$@" --setup
+    fi
+  fi
+  node "$updater" "$@"
+)
+
 install_module() {
   local name="$1" repo="$2" ref="$3"
   local dest="$CODE_ROOT/$name"
+  if [ "$name" = pi-jobs ] && [ "$ref" = stable ]; then
+    log "Checking pi-jobs stable..."
+    quietly pi_jobs_stable manage "$repo" "$4" "$5" "$6" || die "pi-jobs stable update failed"
+    DOCTOR_ARGS+=(--module "$name")
+    return 0
+  fi
   checkout_repo "$repo" "$dest" "$ref"
   [ -x "$dest/install.sh" ] || die "$name has no executable install.sh; installation incomplete"
   if [ "$UPDATE_CHANGED" -eq 1 ] && [ "$name" != pi-shared ]; then
@@ -303,10 +366,10 @@ run_overlay() {
   if [ -f "$dir/manifest.fragment.yaml" ]; then
     log "Overlay modules from $(basename "$dir")..."
     rows="$(parse_manifest "$dir/manifest.fragment.yaml")" || die "Invalid overlay manifest"
-    while IFS=$'\t' read -r name repo ref tier; do
+    while IFS=$'\t' read -r name repo ref tier minimum api revision; do
       [ -n "$name" ] || continue
       if wants_module "$tier" "$name"; then
-        install_module "$name" "$repo" "$ref"
+        install_module "$name" "$repo" "$ref" "$minimum" "$api" "$revision"
       fi
     done <<< "$rows"
   fi
@@ -395,6 +458,14 @@ PY
 # Main
 # ---------------------------------------------------------------------------
 rows="$(parse_manifest "$MANIFEST")" || die "Invalid module manifest"
+if [ "$PLAN_PI_JOBS" -eq 1 ]; then
+  while IFS=$'\t' read -r name repo ref tier minimum api revision; do
+    if [ "$name" = pi-jobs ] && [ "$ref" = stable ]; then
+      pi_jobs_stable plan "$repo" "$minimum" "$api" "$revision"
+    fi
+  done <<< "$rows"
+  exit 0
+fi
 if [ -n "$ONLY_MODULES" ]; then
   python3 - "$ONLY_MODULES" "$rows" <<'PY' || die "Invalid exclusive module selection"
 import sys
@@ -406,10 +477,10 @@ PY
 fi
 mkdir -p "$CODE_ROOT"
 detail "Modules root: $CODE_ROOT"
-while IFS=$'\t' read -r name repo ref tier; do
+while IFS=$'\t' read -r name repo ref tier minimum api revision; do
   [ -n "$name" ] || continue
   if wants_module "$tier" "$name"; then
-    install_module "$name" "$repo" "$ref"
+    install_module "$name" "$repo" "$ref" "$minimum" "$api" "$revision"
   else
     detail "Skipping $name ($tier)"
   fi

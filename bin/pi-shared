@@ -604,6 +604,9 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
         args.search_secrets.clear()
         jobs_backup = pi_jobs_setup.apply(pi_jobs, pi_jobs_secrets)
         pi_jobs_secrets.clear()
+        if pi_jobs["kind"] == "local":
+            # Setup checked ownership/adoption and received approval, even with --update.
+            env["PI_SETUP_PI_JOBS_AUTHORIZED"] = "1"
         run([ROOT / "install.sh", *flags], env=env)
         search_setup.configure(args.search_selection)
         pi_jobs_setup.configure(pi_jobs)
@@ -902,9 +905,13 @@ def update(args):
         if data.get("omlx") == "install":
             print("  Also update owned Homebrew oMLX; restart it only if its installed version changes.")
         print("  Update owned CLI/runtime; apply changed selected services; refresh dependencies/shortcuts; verify.")
-        print("  No LLM model downloads or provider calls. Affected services may restart; failed steps are not rolled back.")
+        print("  No LLM model downloads or provider calls. Affected services may restart; there is no whole-update rollback.")
         migrate_mcp(data["agent_dir"], dry_run=True)
     if args.plan:
+        if "pi-jobs" in data["modules"]:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SETUP_", "PI_SHARED_", "PI_JOBS_"))}
+            env["PI_SETUP_CODE_ROOT"] = data["code_root"]
+            run([ROOT / "install.sh", "--plan-pi-jobs"], env=env)
         return 0
     if not reexec:
         print()
@@ -1066,7 +1073,7 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.80")
+    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.81")
     commands = parser.add_subparsers(dest="command", required=True, title="Commands")
     commands.add_parser("peekaboo", help="Standalone opt-in native macOS CLI: plan, status, apply, check")
     commands.add_parser("capability", help="Bounded /setup capability plans, missing-only scaffolds and explicit checks")
