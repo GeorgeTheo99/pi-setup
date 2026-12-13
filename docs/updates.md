@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.80** pins pi-jobs **0.31.0**. The Inbox lists pending releases across jobs.
+Jobs can re-check incomplete deliveries every 15 minutes without starting another release.
+This is off by default: enable it only if the verify command checks every delivery.
+
 Package **0.1.79** pins pi-jobs **0.30.0**. The Inbox groups actions around your selection
 and opens chat on request. Jobs now have searchable descriptions and show their saved
 behavior, configuration and task history without entering the editor.
