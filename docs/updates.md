@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.76** pins pi-jobs **0.28.1**. Delayed scheduled runs now distinguish server
+downtime, queue/directory waits, and Mac sleep instead of labeling queue waits or server
+outages as Mac sleep.
+
 Package **0.1.75** pins pi-jobs **0.28.0**. Inbox triage can combine items from one job for
 manual review without closing the originals. Split a batch to restore its members, or resolve
 them together. Use `pi-jobs doctor --local` to diagnose startup and revision drift even if
