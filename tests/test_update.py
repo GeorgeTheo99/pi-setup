@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from test_cli import cli, isolated
+from test_cli import cli, isolated, _pi_jobs_plist
 
 VERSIONS = {"node": "v25", "python3": "Python 3.12", "uv": "uv 0.11"}
 
@@ -80,6 +80,28 @@ def test_update_uses_saved_selection_and_paths_not_calling_environment(saved, mo
     assert "PI_SHARED_DIRECT_LAUNCHERS" not in env and "MODEL_GATEWAY_FORCE" not in env
     assert json.loads(env["PI_SETUP_INSTALLED_REVISIONS"])["pi-shared"] == "a" * 40
     assert cli.read_state()["revisions"]["pi-shared"] == "b" * 40
+
+
+def test_local_pi_jobs_modules_only_checks_owner_and_records_revision(saved, monkeypatch):
+    home, calls, data = saved
+    data["modules"].append("pi-jobs")
+    data["pi_jobs"] = {"kind": "local", "url": cli.pi_jobs_setup.LOCAL_URL}
+    data["revisions"]["pi-jobs"] = "c" * 40
+    _pi_jobs_plist(home)
+    data["services"] = cli.update_support.service_snapshot(data["modules"], data["settings"])
+    cli.write_state(data)
+    _pi_jobs_plist(home, "/replaced")
+    with pytest.raises(RuntimeError, match="pi-jobs service ownership changed"):
+        cli.update(args())
+    assert not calls
+    _pi_jobs_plist(home)
+    monkeypatch.setenv("PI_SETUP_PI_JOBS_AUTHORIZED", "1")
+    assert cli.update(args()) == 0
+    command, options = calls[0]
+    assert command[-3:] == ["--update-changed", "--only", "pi-shared,pi-jobs"]
+    assert "PI_SETUP_PI_JOBS_AUTHORIZED" not in options["env"]
+    assert cli.read_state()["revisions"]["pi-jobs"] == "b" * 40
+    assert cli.read_state()["services"] == data["services"]
 
 
 def test_update_preserves_omnigent_opt_in(saved):

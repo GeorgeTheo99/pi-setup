@@ -24,6 +24,11 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+
+Package **0.1.81** switches locally managed pi-jobs from a fixed tag to the
+[stable release channel](#local-pi-jobs-stable-updates). New compatible pi-jobs
+releases no longer need a pi-setup release.
+
 Package **0.1.80** pins pi-jobs **0.31.0**. The Inbox lists pending releases across jobs.
 Jobs can re-check incomplete deliveries every 15 minutes without starting another release.
 This is off by default: enable it only if the verify command checks every delivery.
@@ -263,8 +268,10 @@ Package 0.1.12 had pinned Pi 0.85.1 because the earlier registry policy blocked
 fallback; future bumps follow the [registry-validated promotion policy](homebrew.md#runtime-promotion-policy).
 Restart running Pi sessions after the runtime change; `/reload` only reloads
 extensions and does not replace the running runtime.
-`pi-shared update --plan` reads the saved plan without commands, downloads or
-writes. `--modules-only` is an advanced/testing option that skips updating the
+`pi-shared update --plan` reads the saved plan without installing software or
+changing checkouts. For a managed local pi-jobs server it also asks the installed
+updater to check stable releases, or reports that bootstrap is needed.
+`--modules-only` is an advanced/testing option that skips updating the
 owning CLI/runtime. A resource-only source installation without that coordinator
 keeps its explicitly labelled, limited Git updater.
 
@@ -338,9 +345,9 @@ setup; do not choose a fresh oMLX installation over an already running manager.
 3. Fetch only the selected component checkouts and follow manifest refs. A new
    recommended module is not silently selected. Dirty or mismatched repositories
    are never reset, cleaned, forced or adopted.
-4. Always synchronize shared extension dependencies. Reapply service installers
-   only when their source differs from the last successful applied revision.
-   Runtime prerequisite changes also trigger reapplication of selected services.
+4. Always synchronize shared extension dependencies. Reapply gateway and search
+   installers when their source differs from the last successful applied revision
+   or runtime prerequisites change. Local pi-jobs checks stable on every update.
    Component installers own their restart/verification; there is no duplicate
    orchestration restart pass. An unchanged, healthy service is not restarted.
 5. Regenerate the unified-CLI config offline from its recorded generation
@@ -374,6 +381,23 @@ the change. Tailscale Serve routes remain separately managed. Uninstall stops
 recorded ingress before the primary broker. An unrecorded ingress blocks
 update/uninstall: disable it with the search operator, then enable it through
 approved managed setup so ownership is captured.
+
+## Local pi-jobs stable updates
+
+`pi-shared setup --pi-jobs local`, setup reruns, `pi-shared update` and
+`pi-shared update --modules-only` delegate release selection to pi-jobs. `stable`
+is not a Git branch. The updater selects a compatible stable release (minimum
+**0.32.0**, API **1**) without downgrading a newer installation. It owns the
+checkout, installation, service activation and rollback. Setup still checks
+LaunchAgent ownership, runs doctor and records the applied Git revision. Only
+approved setup can adopt an independent server (`--pi-jobs-adopt` or guided
+confirmation). Remote connections and skipped servers get no local updater.
+
+Fresh and older installations without `src/update.ts` bootstrap just that file
+from the manifest's pinned commit in the official pi-jobs repository. The
+bootstrap commit pins the updater, not the release to install. Subsequent runs
+use the tracked updater from the clean, origin-checked module checkout. A plan
+never bootstraps or changes the checkout.
 
 ## Unified CLI refresh
 

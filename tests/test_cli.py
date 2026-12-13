@@ -376,6 +376,7 @@ def test_local_pi_jobs_adds_the_module_and_is_remembered(isolated, monkeypatch, 
     assert receipt["pi_jobs"] == {"kind": "local", "url": "http://127.0.0.1:8790"}
     assert receipt["services"]["pi-jobs"]["path"].endswith("com.local.pi-jobs.plist")
     assert calls[0][0] == [str(ROOT / "install.sh"), "--minimal", "--with-pi-jobs"]
+    assert calls[0][1]["env"]["PI_SETUP_PI_JOBS_AUTHORIZED"] == "1"
     assert "pi-jobs: local server" in capsys.readouterr().out
     # A later setup that skips pi-jobs keeps the installed server rather than orphaning it.
     calls.clear()
@@ -436,7 +437,8 @@ def test_an_independent_pi_jobs_server_is_only_taken_over_explicitly(isolated, c
     assert calls == []
     assert cli.setup(options(pi_jobs="local", pi_jobs_adopt=True, plan=True)) == 0
     assert "take over the existing LaunchAgent (now running /Users/me/local_code/pi-jobs)" in capsys.readouterr().out
-    assert cli.setup(options(pi_jobs="local", pi_jobs_adopt=True)) == 0
+    assert cli.setup(options(pi_jobs="local", pi_jobs_adopt=True, update=True)) == 0
+    assert "--update" in calls[0][0] and calls[0][1]["env"]["PI_SETUP_PI_JOBS_AUTHORIZED"] == "1"
     receipt = json.loads(cli.state_path().read_text())
     assert receipt["services"]["pi-jobs"]["path"].endswith("com.local.pi-jobs.plist")
     # Once owned, later setups need no flag.

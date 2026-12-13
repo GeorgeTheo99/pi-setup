@@ -9,7 +9,8 @@
 #   optional    — installed only with --with-<name>
 #
 # ref: branch, tag, or SHA to check out. Pin tags/SHAs for reproducible
-# installs; "main" advances only with --update. Existing origins must match
+# installs; "main" advances only with --update. For pi-jobs, "stable" delegates
+# release selection to its updater, not a Git ref. Existing origins must match
 # repo exactly. Local modifications and non-fast-forward updates stop installs.
 
 version: 1
@@ -58,7 +59,10 @@ modules:
 
   pi-jobs:
     repo: https://github.com/GeorgeTheo99/pi-jobs.git
-    ref: v0.31.0
+    ref: stable
+    minimum_version: 0.32.0
+    api_version: 1
+    bootstrap_revision: 29168f13e0755f307e35e5d65e7c0cb783b65f32
     tier: optional
     description: >-
       Scheduled, webhook-triggered and on-demand coding-agent jobs (Pi, Claude
