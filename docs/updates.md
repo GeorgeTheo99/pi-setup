@@ -24,6 +24,10 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
+Package **0.1.77** pins pi-jobs **0.28.2**. Pi handoffs now record the session ID even
+when the background service runs without a UTF-8 locale. Item and job history distinguish
+a running Pi session from a shell left open after exit and show how to resume the conversation.
+
 Package **0.1.76** pins pi-jobs **0.28.1**. Delayed scheduled runs now distinguish server
 downtime, queue/directory waits, and Mac sleep instead of labeling queue waits or server
 outages as Mac sleep.
