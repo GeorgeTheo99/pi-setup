@@ -28,6 +28,61 @@ def home(tmp_path, monkeypatch):
     return home
 
 
+@pytest.mark.parametrize("case", ["legacy", "offline", "remote", "unsafe", "managed", "wrong-loaded", "absent"])
+def test_read_only_update_advice(home, monkeypatch, capsys, case):
+    import plistlib
+    directory = home / "checkout"
+    data = {"code_root": str(home / "modules"), "modules": ["pi-shared"]}
+    if case == "remote":
+        data["pi_jobs"] = {"kind": "remote", "url": REMOTE}
+    if case == "managed":
+        data["modules"].append("pi-jobs")
+        directory = home / "modules/pi-jobs"
+    monkeypatch.setattr(jobs, "_latest", forbidden)
+    if case == "absent":
+        jobs.update_advice(data, home)
+        assert not capsys.readouterr().out and not list(home.iterdir())
+        return
+    plist = jobs.plist_path()
+    plist.parent.mkdir(parents=True)
+    service = {"Label": jobs.LABEL, "WorkingDirectory": str(directory),
+               "ProgramArguments": ["/node", "src/main.ts"],
+               "EnvironmentVariables": {"PI_JOBS_PORT": "8790"}}
+    plist.write_bytes(plistlib.dumps(service))
+    plist.chmod(0o644 if case == "unsafe" else 0o600)
+    before = plist.read_bytes()
+    directory.mkdir(parents=True)
+    version = "0.32.0" if case == "managed" else "0.24.0"
+    (directory / "package.json").write_text(json.dumps({"name": "pi-jobs", "version": version}))
+    link = home / ".local/bin/pi-jobs"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(home / "missing")
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: str(home / "other/bin/pi-jobs"))
+    lines = [f"path = {plist}", f"working directory = {directory}", "program = /node", "PI_JOBS_PORT => 8790"]
+    monkeypatch.setattr(jobs.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout="unrelated" if case == "wrong-loaded" else "\n".join(lines)))
+    if case == "managed":
+        data["services"] = jobs.update_support.service_snapshot(["pi-jobs"], {})
+    elif case != "unsafe":
+        monkeypatch.setattr(jobs, "_latest", lambda root: None if case == "offline" else "0.32.0")
+    if case not in ("wrong-loaded", "unsafe"):
+        monkeypatch.setattr(jobs, "_get", lambda url, **kw: {"ok": True, "version": "0.32.0", "apiVersion": 1})
+    jobs.update_advice(data, home)
+    out = capsys.readouterr().out
+    assert plist.read_bytes() == before and link.is_symlink() and not link.exists()
+    if case == "unsafe":
+        assert "cannot safely inspect" in out and "--pi-jobs-adopt" not in out
+        return
+    assert f"installed {version}" in out and "Stale" in out and "PATH" in out
+    if case == "managed":
+        assert "Not updated" not in out and "differ" not in out
+        return
+    assert "Not updated" in out
+    assert ("--pi-jobs-adopt --plan" in out) == (case != "remote")
+    assert ("Latest compatible stable: unavailable" in out) == (case == "offline")
+    assert ("loaded service differs" if case == "wrong-loaded" else "versions differ") in out
+
+
 def forbidden(*args, **kwargs):
     pytest.fail("Unexpected prompt, credential read, or network operation")
 

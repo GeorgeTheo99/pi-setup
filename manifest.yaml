@@ -62,7 +62,7 @@ modules:
     ref: stable
     minimum_version: 0.32.0
     api_version: 1
-    bootstrap_revision: 29168f13e0755f307e35e5d65e7c0cb783b65f32
+    bootstrap_revision: 278d32fb35b9f727b66513a736cd5d9300552625
     tier: optional
     description: >-
       Scheduled, webhook-triggered and on-demand coding-agent jobs (Pi, Claude

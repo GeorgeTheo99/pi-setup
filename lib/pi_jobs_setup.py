@@ -13,7 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -67,7 +70,146 @@ def unowned_server(previous):
     if not isinstance(service, dict) or service.get("Label") != LABEL:
         raise RuntimeError(f"Unexpected pi-jobs LaunchAgent {path}; reconcile it before setup")
     check_service_environment(service)
-    return str(service.get("WorkingDirectory", "unknown directory"))
+    directory = service.get("WorkingDirectory")
+    if not isinstance(directory, str) or not directory.isprintable() or not Path(directory).is_absolute():
+        raise RuntimeError("Invalid pi-jobs LaunchAgent working directory")
+    return directory
+
+
+def check_adoption(root, previous):
+    dest = root / "pi-jobs"
+    if dest.exists() or dest.is_symlink():
+        raise RuntimeError("Managed pi-jobs destination already exists; reconcile it before adoption")
+    if (previous or {}).get("pi_jobs", {}).get("kind") == "remote":
+        raise RuntimeError("Remote pi-jobs client retained; update the local server independently")
+
+
+_VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
+
+
+def _latest(root):
+    """Use the trusted release selector, not a possibly stale/unmanaged local updater."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SETUP_", "PI_SHARED_", "PI_JOBS_"))}
+    with tempfile.TemporaryDirectory() as tmp:
+        env.update(TMPDIR=tmp, GIT_TERMINAL_PROMPT="0")
+        with subprocess.Popen([root / "install.sh", "--latest-pi-jobs"], env=env, cwd=tmp,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as process:
+            try:
+                output = process.communicate(timeout=12)[0].decode().strip()
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                return None
+            if not process.returncode and _VERSION.fullmatch(output):
+                return output
+
+
+def _installed(directory):
+    package = directory / "package.json"
+    try:
+        info = package.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 65536:
+            data = json.loads(package.read_bytes())
+            if (isinstance(data, dict) and data.get("name") == "pi-jobs"
+                    and isinstance(data.get("version"), str) and _VERSION.fullmatch(data["version"])):
+                return data["version"]
+    except (OSError, ValueError, RecursionError):
+        pass
+
+
+def _running(service):
+    # Don't mistake a different process on the default port for this LaunchAgent.
+    loaded = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                            capture_output=True, timeout=2, text=True, errors="replace")
+    if loaded.returncode:
+        return "not loaded"
+    lines = {line.strip() for line in loaded.stdout.splitlines()}
+    if not {f"path = {plist_path()}", "working directory = " + service["WorkingDirectory"],
+            "program = " + service["ProgramArguments"][0], "PI_JOBS_PORT => 8790"} <= lines:
+        return "loaded service differs from LaunchAgent"
+    health = _get(LOCAL_URL + "/api/health", deadline=2)
+    if (isinstance(health, dict) and health.get("ok") is True and health.get("apiVersion") == API_VERSION
+            and isinstance(health.get("version"), str) and _VERSION.fullmatch(health["version"])):
+        return health["version"]
+    return "unknown"
+
+
+def _show_latest(root):
+    try:
+        latest = _latest(root)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        latest = None
+    print(f"  Latest compatible stable: {latest or 'unavailable'}.")
+    return latest
+
+
+def update_advice(data, root, *, plan=False):
+    """Return True only if a managed plan can delegate to its local checkout. Never run the CLI here."""
+    managed = "pi-jobs" in data["modules"]
+    path = plist_path()
+    link = Path.home() / ".local/bin/pi-jobs"
+    try:
+        if not path.exists() and not path.is_symlink():
+            if managed:
+                print("  ! pi-jobs: managed LaunchAgent missing; review pi-shared setup --pi-jobs local --plan.")
+            elif link.is_symlink() and not link.exists():
+                print("  ! pi-jobs: stale ~/.local/bin/pi-jobs link; no local LaunchAgent found.")
+            return
+        service = update_support.private_plist(path)
+        check_service_environment(service)
+        directory = service.get("WorkingDirectory")
+        args = service.get("ProgramArguments")
+        if (service.get("Label") != LABEL or not isinstance(directory, str) or not directory.isprintable()
+                or not Path(directory).is_absolute() or not isinstance(args, list) or len(args) != 2
+                or not isinstance(args[0], str) or args[1] != "src/main.ts"):
+            raise ValueError()
+        directory = Path(directory)
+        installed = _installed(directory)
+        try:
+            running = _running(service)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            running = "unknown"
+        owner = "managed" if managed else "independently installed"
+        print(f"  pi-jobs ({owner}): installed {installed or 'unknown'}; running: {running}.")
+        print(f"  LaunchAgent checkout: {directory}")
+        if installed and _VERSION.fullmatch(running) and running != installed:
+            print("  ! Installed and running versions differ; check the loaded LaunchAgent before updating.")
+        expected = (directory / "bin/pi-jobs").resolve()
+        selected = shutil.which("pi-jobs")
+        if link.is_symlink() and (not link.exists() or link.resolve() != expected):
+            print("  ! Stale ~/.local/bin/pi-jobs link; check its target against the LaunchAgent.")
+        if not selected or Path(selected).resolve() != expected:
+            print("  ! PATH does not select this server's CLI. Check type -a pi-jobs and ~/.local/bin.")
+        dest = Path(data["code_root"]) / "pi-jobs"
+        if managed:
+            saved = data.get("services", {}).get("pi-jobs") or {}
+            if (directory.resolve() != dest.resolve() or saved.get("identity") != update_support.identity(service)
+                    or saved.get("path") != str(path)):
+                print("  ! pi-jobs: LaunchAgent and setup ownership differ; reconcile before updating.")
+                return False
+            if plan and installed and not (dest / "src/update.ts").exists():
+                _show_latest(root)
+            return True
+        print("  Not updated: this local server is not managed by pi-shared.")
+        latest = _show_latest(root)
+        if installed and tuple(map(int, installed.split("."))) >= (0, 32, 0):
+            print("  Stay independent: run ./bin/pi-jobs update --check then ./bin/pi-jobs update in the server checkout.")
+        else:
+            print("  Before 0.32.0 there is no 'pi-jobs update'. To stay independent, back up state while idle.")
+            if latest:
+                print(f"  In the clean official server checkout, fetch tags, check out v{latest}, then run ./install.sh.")
+            else:
+                print("  See the pi-jobs README for the standalone upgrade from the original checkout.")
+        if dest.exists() or dest.is_symlink():
+            print("  Managed destination already exists; reconcile it before adoption. No checkout was replaced.")
+        elif data.get("pi_jobs", {}).get("kind") == "remote":
+            print("  Remote client retained. Update this local server independently.")
+        else:
+            print("  Preview adoption: pi-shared setup --pi-jobs local --pi-jobs-adopt --plan")
+            print("  To approve after review, replace --plan with --yes.")
+    except Exception:
+        # An optional diagnostic must not prevent other modules from updating.
+        print("  ! pi-jobs: cannot safely inspect the local installation. Check the LaunchAgent, "
+              "owner-only permissions (0600) and service settings before adopting.")
 
 
 def client_path():
@@ -237,7 +379,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("The pi-jobs server redirected; use its final URL (redirects are disabled)")
 
 
-def _get(url, token=None):
+def _get(url, token=None, *, deadline=None):
     """One GET with an overall deadline covering connect, TLS, headers and body."""
     result = {}
 
@@ -249,7 +391,7 @@ def _get(url, token=None):
 
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
-    worker.join(_PROBE_DEADLINE)
+    worker.join(deadline or _PROBE_DEADLINE)
     if worker.is_alive():
         raise RuntimeError("The pi-jobs server answered too slowly; check the URL and tailnet")
     if "error" in result:
