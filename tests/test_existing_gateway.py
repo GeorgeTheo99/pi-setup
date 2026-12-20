@@ -364,7 +364,7 @@ def test_subprocess_setup_rerun_update_status_with_offline_workflow_stubs(tmp_pa
     if sys.platform != "darwin":
         pytest.skip("Public setup applies on macOS only")
     invoke("setup", "--mode", "existing-gateway", "--gateway-url", "https://gateway.example/v1",
-           "--gateway-key-file", str(key), "--without-browser", "--yes")
+           "--gateway-key-file", str(key), "--without-browser", "--no-freeflow", "--yes")
     before = config.read_bytes()
     env.pop("PI_SETUP_CODE_ROOT"); env.pop("PI_SHARED_CLI_OUT")
     invoke("setup", "--mode", "existing-gateway", "--without-browser", "--yes")

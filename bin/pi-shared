@@ -33,6 +33,7 @@ import existing_gateway
 import model_access
 import direct_setup
 import report
+import freeflow_setup
 import pi_jobs_setup
 import search_setup
 import setup_menu
@@ -489,6 +490,9 @@ def setup(args):
         raise RuntimeError(MANAGED_JOBS)
     args.pi_jobs_selection, args.pi_jobs_secrets = pi_jobs_setup.collect(
         args, previous, interactive and not remote and not managed_jobs, choose)
+    selected_agent_dir = Path(env.get("PI_SHARED_AGENT_DIR", str(Path.home() / ".pi/agent"))).expanduser().resolve()
+    args.freeflow_selection = freeflow_setup.collect(
+        getattr(args, "freeflow", None), getattr(args, "no_freeflow", False), previous, selected_agent_dir)
     flags = ["--minimal"]
     modules = ["pi-shared"]
     if args.mode not in {"later", "existing-gateway", "direct"}:
@@ -553,6 +557,7 @@ def setup(args):
             print("  No local gateway or oMLX service installed; no remote service operations or credential provisioning.")
         search_setup.describe(args.search_selection)
         pi_jobs_setup.describe(args.pi_jobs_selection)
+        freeflow_setup.describe(args.freeflow_selection)
         if adopt:
             print(f"  pi-jobs: take over the existing LaunchAgent (now running {adopt}); it is rebuilt from "
                   "the managed module with the same state directory and proxy host names.")
@@ -619,6 +624,8 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
     pi_jobs = getattr(args, "pi_jobs_selection", {"kind": "skip"})
     pi_jobs_secrets = getattr(args, "pi_jobs_secrets", {})
     state["pi_jobs"] = pi_jobs
+    freeflow_selection = getattr(args, "freeflow_selection", {"kind": "skip"})
+    state["freeflow"] = freeflow_selection
     env = {**env, "PI_SETUP_CODE_ROOT": str(code_root), "PI_SHARED_AGENT_DIR": agent_dir}
     env.setdefault("PI_SHARED_BOOTSTRAP_LAUNCHERS", "1")
     env.setdefault("PI_SHARED_CLI_OUT", str(Path.home() / ".pi/launcher.json"))
@@ -662,6 +669,7 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
         run([ROOT / "install.sh", *flags], env=env)
         search_setup.configure(args.search_selection)
         pi_jobs_setup.configure(pi_jobs)
+        freeflow_setup.apply_setup(freeflow_selection, Path(agent_dir))
     except (Exception, KeyboardInterrupt):
         pi_jobs_setup.restore(jobs_backup)
         # Keep retryable ownership for services the trusted component installers
@@ -790,6 +798,8 @@ def read_state(allow_incomplete=False):
             raise RuntimeError("Local search requires the selected search module")
     if "pi_jobs" in data:
         pi_jobs_setup.validate_saved(data["pi_jobs"])
+    if "freeflow" in data:
+        freeflow_setup.validate_saved(data["freeflow"])
     if (data.get("pi_jobs", {}).get("kind") == "local") != ("pi-jobs" in data["modules"]):
         raise RuntimeError("The pi-jobs module and a local pi-jobs selection go together")
     if data.get("mode") == "direct":
@@ -949,6 +959,7 @@ def update(args):
             search_setup.describe(data["search"])
         if data.get("pi_jobs"):
             pi_jobs_setup.describe(data["pi_jobs"])
+        freeflow_setup.update_freeflow(data, plan=True)
         if data.get("mode") == "direct":
             print("  Preserve direct-only policy and native Pi authentication/model settings; no gateway catalog/profile or oMLX.")
         if data.get("external_gateway"):
@@ -1076,6 +1087,7 @@ def update(args):
                 run(existing_gateway.command(data, "check"), env=env)
                 existing_gateway.sync(data, env)
             migrate_mcp(data["agent_dir"], dry_run=False)
+            freeflow_setup.update_freeflow(data, plan=False)
             data["runtime_versions"] = update_support.runtime_versions()
             data["revisions"] = update_support.revisions(Path(data["code_root"]), data["modules"])
             data["services"] = update_support.service_snapshot(data["modules"], data["settings"], data.get("omlx"))
@@ -1098,6 +1110,10 @@ def main():
     if sys.argv[1:2] == ["peekaboo"]:
         import peekaboo_setup
         return peekaboo_setup.main(sys.argv[2:], update_lock)
+    if sys.argv[1:2] == ["freeflow"]:
+        return freeflow_setup.main(sys.argv[2:], update_lock)
+    if sys.argv[1:2] == ["desktop"]:
+        return freeflow_setup.desktop_main(sys.argv[2:], update_lock)
     parser = argparse.ArgumentParser(
         description="pi-shared — install and configure a Pi environment via pi-setup.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1130,8 +1146,10 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.82")
-    commands = parser.add_subparsers(dest="command", required=True, title="Commands")
+    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.83")
+    commands = parser.add_subparsers(dest="command", required=True, title="Commands", metavar="<command>")
+    commands.add_parser("freeflow", help="Freeflow.app desktop integration and updater ownership")
+    commands.add_parser("desktop", help="Switch active desktop controller (freeflow, peekaboo, none)")
     commands.add_parser("peekaboo", help="Standalone opt-in native macOS CLI: plan, status, apply, check")
     commands.add_parser("capability", help="Bounded /setup capability plans, missing-only scaffolds and explicit checks")
     p = commands.add_parser(
@@ -1246,6 +1264,11 @@ Safety and prerequisites:
     jobs.add_argument("--pi-jobs-token-file", help="Private 0600 file with that server's API token (pjt_...)")
     jobs.add_argument("--pi-jobs-adopt", action="store_true", default=False,
                       help="Let setup take over a pi-jobs LaunchAgent installed outside setup (keeps its data)")
+    desktop = p.add_argument_group("Desktop control (Freeflow)")
+    desktop.add_argument("--freeflow", choices=["managed", "existing", "adopt", "skip"],
+                         help="Manage Freeflow.app updates with pi-shared (default on fresh macOS), wire an existing standalone app, adopt one, or skip")
+    desktop.add_argument("--no-freeflow", action="store_true", default=False,
+                         help="Skip Freeflow desktop control during setup")
     optional = p.add_argument_group("Optional checks and guidance")
     omnigent = optional.add_mutually_exclusive_group()
     omnigent.add_argument("--with-omnigent", action="store_true", default=None, help="Require native-Pi prerequisites; no Omnigent install, session launch, or inference")

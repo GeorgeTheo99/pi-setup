@@ -43,6 +43,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "run", lambda args, **kw: calls.append((list(map(str, args)), kw)))
     monkeypatch.setattr(cli.update_support, "omlx_version", lambda: "fixture-omlx")
     monkeypatch.setattr(cli.update_support, "node_failure", lambda: None)
+    monkeypatch.setattr(cli.freeflow_setup, "apply_setup", lambda *a, **kw: None)
+    monkeypatch.setattr(cli.freeflow_setup, "update_freeflow", lambda *a, **kw: None)
     return home, calls
 
 

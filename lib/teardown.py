@@ -283,6 +283,25 @@ def build(data, archive_config=False):
             plan.retained.append((Path(settings.get('PI_SHARED_BIN_DIR', home / '.local/bin')) / 'pi-jobs',
                                   'pi-jobs CLI link into the retained module checkout'))
         plan.retained.append((home / '.config/pi-jobs', "Pi's pi-jobs client token; revoke it on its server if unused"))
+    ff_receipt = home / 'Library/Application Support/Freeflow/management.json'
+    if checked(ff_receipt) is not None:
+        plan.add(ff_receipt, 'Release Freeflow updater ownership (re-enables standalone updater)')
+    for profile in sorted(profiles):
+        mcp_path = profile / 'mcp.json'
+        if checked(mcp_path) is not None:
+            try:
+                mcp_doc = json.loads(mcp_path.read_text())
+            except ValueError:
+                plan.retained.append((mcp_path, 'malformed mcp.json; reconcile Freeflow entry manually'))
+                continue
+            if isinstance(mcp_doc, dict) and isinstance(mcp_doc.get('mcpServers'), dict) and 'freeflow' in mcp_doc['mcpServers']:
+                updated_mcp = dict(mcp_doc)
+                updated_servers = dict(mcp_doc['mcpServers'])
+                del updated_servers['freeflow']
+                updated_mcp['mcpServers'] = updated_servers
+                plan.add(mcp_path, 'Detach Freeflow MCP server; preserve other MCP servers', content=updated_mcp)
+    if (data.get('freeflow') or {}).get('kind', 'skip') != 'skip' or checked(ff_receipt) is not None:
+        plan.retained.append(('/Applications/Freeflow.app', 'Freeflow.app retained; standalone updater re-enabled'))
     plan.add(home / '.config/pi-shared/setup.json', 'Archive setup receipt (last; retryable after failure)')
     return plan
 

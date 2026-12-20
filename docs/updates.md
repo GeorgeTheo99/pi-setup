@@ -25,6 +25,16 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
 
+Package **0.1.83** adds **Freeflow** (`com.gtlabs.freeflow`, `GeorgeTheo99/freeflow`)
+as the default macOS desktop controller for fresh `pi-shared setup` (`--no-freeflow` to
+opt out; existing Peekaboo setups are preserved). When installed or adopted via
+`pi-shared`, Freeflow's updates are owned by `pi-shared update` via
+`~/Library/Application Support/Freeflow/management.json` (verifying Developer ID Team
+`UU7DA9UM9D`, `com.gtlabs.freeflow` + embedded `.cli`, SHA-256, active-task drain, and
+atomic swap with rollback). Adds `pi-shared freeflow plan|status|apply|check|adopt|release`
+and `pi-shared desktop status|use freeflow|peekaboo|none`, and releases updater ownership
+on `pi-shared uninstall` while retaining `/Applications/Freeflow.app`.
+
 Package **0.1.82** [explains skipped pi-jobs updates](#when-pi-jobs-doesnt-update),
 checks for CLI and service mismatches, and supports explicit adoption of an
 independent server without reinstalling other modules. Its trusted bootstrap
