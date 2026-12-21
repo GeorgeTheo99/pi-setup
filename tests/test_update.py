@@ -97,8 +97,11 @@ def test_unmanaged_server_is_advisory_even_offline(saved, monkeypatch, capsys, p
     monkeypatch.setenv("PI_SETUP_PI_JOBS_ADOPT", str(directory))
     assert cli.update(args(plan=plan)) == 0
     out = capsys.readouterr().out
-    assert "independently installed" in out and "0.24.0" in out and "--pi-jobs-adopt --plan" in out
-    assert "Latest compatible stable: unavailable" in out and "private diagnostic" not in out
+    assert "independently installed" in out and "0.24.0" in out and "private diagnostic" not in out
+    if plan:
+        assert "--pi-jobs-adopt --plan" in out and "Latest compatible stable: unavailable" in out
+    else:
+        assert "pi-shared update --plan" in out and "Latest compatible stable:" not in out
     assert path.read_bytes() == before and cli.read_state()["modules"] == data["modules"]
     if plan:
         assert not calls
@@ -273,10 +276,10 @@ def test_reexec_does_not_repeat_plan_and_plan_flag_stays_read_only(saved, capsys
     assert "Update plan" in capsys.readouterr().out
     assert cli.update(args()) == 0
     out = capsys.readouterr().out
-    assert "Update plan" not in out and "Update verified" in out
+    assert "Update plan" not in out and "Extensions" in out and "Updated" in out
 
 
-def test_update_summarizes_modules_and_prints_one_footer(saved, capsys, monkeypatch):
+def test_verbose_update_summarizes_modules_and_prints_one_footer(saved, capsys, monkeypatch):
     calls = saved[1]
 
     def child(command, **kw):
@@ -284,10 +287,10 @@ def test_update_summarizes_modules_and_prints_one_footer(saved, capsys, monkeypa
         with open(kw["env"]["PI_SETUP_NOTES_FILE"], "a") as notes:
             notes.write("CHILD LIMITATION NOT tested\n")
     monkeypatch.setattr(cli, "run", child)
-    assert cli.update(args()) == 0
+    assert cli.update(args(verbose=True)) == 0
     out = capsys.readouterr().out
     env = calls[0][1]["env"]
-    assert env["PI_SETUP_VERBOSE"] == "0" and not Path(env["PI_SETUP_NOTES_FILE"]).exists()
+    assert env["PI_SETUP_VERBOSE"] == "1" and not Path(env["PI_SETUP_NOTES_FILE"]).exists()
     assert "Modules\n  pi-shared  aaaaaaa → bbbbbbb  updated\n" in out
     assert "Not verified:\n  - CHILD LIMITATION NOT tested\n" in out and "inference and recovery readiness" in out
     assert out.rstrip().endswith("Restart older shells to discard previously loaded launcher functions.")

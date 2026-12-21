@@ -142,7 +142,7 @@ def _show_latest(root):
     return latest
 
 
-def update_advice(data, root, *, plan=False):
+def update_advice(data, root, *, plan=False, compact=False):
     """Return True only if a managed plan can delegate to its local checkout. Never run the CLI here."""
     managed = "pi-jobs" in data["modules"]
     path = plist_path()
@@ -169,8 +169,9 @@ def update_advice(data, root, *, plan=False):
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             running = "unknown"
         owner = "managed" if managed else "independently installed"
-        print(f"  pi-jobs ({owner}): installed {installed or 'unknown'}; running: {running}.")
-        print(f"  LaunchAgent checkout: {directory}")
+        if not compact:
+            print(f"  pi-jobs ({owner}): installed {installed or 'unknown'}; running: {running}.")
+            print(f"  LaunchAgent checkout: {directory}")
         if installed and _VERSION.fullmatch(running) and running != installed:
             print("  ! Installed and running versions differ; check the loaded LaunchAgent before updating.")
         expected = (directory / "bin/pi-jobs").resolve()
@@ -189,6 +190,9 @@ def update_advice(data, root, *, plan=False):
             if plan and installed and not (dest / "src/update.ts").exists():
                 _show_latest(root)
             return True
+        if compact:
+            print(f"  ! pi-jobs {installed or 'unknown'} independently installed; not updated. See pi-shared update --plan.")
+            return
         print("  Not updated: this local server is not managed by pi-shared.")
         latest = _show_latest(root)
         if installed and tuple(map(int, installed.split("."))) >= (0, 32, 0):

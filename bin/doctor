@@ -76,7 +76,8 @@ class Doctor:
         if self.failed:
             report.line("fail", f"{self.failed} check(s) failed, {self.passed} passed{skipped}")
         else:
-            report.line("ok", f"{self.passed} checks passed{skipped}")
+            if os.environ.get("PI_SETUP_BRIEF") != "1":
+                report.line("ok", f"{self.passed} checks passed{skipped}")
         report.record(self.notes)
 
     def command(self, argv, *, timeout=90, optional=False, required_line=None, require_output=False, env=None, show=True):
@@ -171,7 +172,8 @@ def main():
             doctor.bad(f"{name} verification failed; run: {checker} verify")
         return True
 
-    report.line("step", "Checking selected modules (no provider calls unless --smoke-model is selected)...")
+    if os.environ.get("PI_SETUP_BRIEF") != "1":
+        report.line("step", "Checking selected modules (no provider calls unless --smoke-model is selected)...")
     if not shutil.which("pi"):
         doctor.bad("Pi CLI is not on PATH. Install Pi first; see pi-setup README prerequisites.")
     elif doctor.command(["pi", "--version"], timeout=15, require_output=True, show=False):

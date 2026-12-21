@@ -100,8 +100,11 @@ than trusting the whole tap.
 
 ## Setup choices
 
-**CLI-first (0.1.17+):** normal setup resolves flags and saved/default
-settings, prints the plan, and asks only for final approval. The 0.1.18+
+**Feature manager (0.1.85+):** run `pi-shared` for the home menu. In a terminal,
+bare `pi-shared setup` starts with a checklist, or opens Manage features when
+already installed. Use `pi-shared features freeflow` to install, check or disable
+Mac desktop control without changing connections. Setup with explicit flags
+resolves saved/default settings and asks only for final approval. The 0.1.18+
 focused remote flow also collects missing endpoint/key-file references on a
 normal interactive terminal (see below). Other missing required inputs fail with
 actionable flag guidance. `--guided` explicitly opts into
@@ -491,7 +494,7 @@ files are removed on exit. npm registry downloads may occur.
 `tests/test_setup_menu.py` also runs real pseudo-terminal menu navigation,
 Escape/Ctrl-C/EOF cancellation, terminal restoration, and CLI-only confirmation,
 with isolated HOME and an apply guard. The tap's installed CLI smoke also checks
-CLI-first confirmation, read-only guided plans, keyboard navigation, and Escape
+the checklist, read-only guided plans, keyboard navigation, and Escape
 cancellation in a disposable HOME without applying setup.
 The tap's tests cover packaging and release pinning separately. Before public
 promotion: review changes, publish approved source/tap refs, pin a verified

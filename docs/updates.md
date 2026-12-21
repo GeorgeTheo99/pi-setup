@@ -25,6 +25,20 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
 
+Package **0.1.85** keeps Pi **1.8.0**. Run `pi-shared` for the home menu,
+`pi-shared setup` for a fresh checklist or `pi-shared features` to manage an
+existing install. `pi-shared features freeflow` works even after dismissal.
+
+After a verified update releases its lock, a supported interactive terminal can
+offer a new feature (initially Freeflow). Old receipts without a Freeflow choice
+qualify; explicit skips, disabled entries and configured profiles are respected.
+An offer is not permission to install. Preview, defer for seven days, or dismiss
+permanently. Decisions are kept locally in the setup receipt; cancelling an offer
+does not undo the update. `--no-suggestions`, `PI_SHARED_NO_SUGGESTIONS=1`, CI,
+pipes, dumb terminals and `--plan` never prompt. See `lib/features.py` for the
+offline registry; terminal and Pi read the same states. Freeflow app ownership
+is determined by its management receipt, not an older setup snapshot.
+
 Package **0.1.84** promotes the pinned runtime from Pi **1.5.0** to **1.8.0**.
 The updater verifies the Homebrew-owned executable against the package pin and
 records its version alongside Node, Python and uv. Restart Pi after updating.
@@ -481,12 +495,11 @@ setup/update holds the per-user operation lock while it regenerates the config.
 
 ## Output
 
-`setup`, `update` and `status` print one line per stage: the plan (once, even
-though the updater re-executes its upgraded CLI), a status line for the Homebrew
-package, installer and check steps, a `Modules` table of revisions and results, then
-a single `Not verified:` footer collecting every limitation of the checks (for
-example untested provider requests and inference). Homebrew's update report and the
-module installers' output are captured and shown only if that step fails.
+Default updates show package progress and a feature summary instead of the
+full plan, revision table and diagnostic footer. Use `update --plan` to preview
+the saved selection, or `status --verbose` to inspect checks and limitations.
+Module checks do not prove authentication, inference, browser or desktop access.
+Homebrew and module output is captured and replayed on failure.
 Warnings and failures are always shown.
 
 Add `--verbose` for the full stream from Homebrew, module installers and every

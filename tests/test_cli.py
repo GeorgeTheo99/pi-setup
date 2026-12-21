@@ -32,6 +32,7 @@ def isolated(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("PI_SETUP_CODE_ROOT", raising=False)
     monkeypatch.delenv("PI_SHARED_AGENT_DIR", raising=False)
     for name in ("PI_SHARED_BOOTSTRAP_LAUNCHERS", "PI_SHARED_DIRECT_LAUNCHERS", "PI_SHARED_LS99_EXTRAS", "PI_SHARED_LAUNCHERS_OUT"):
@@ -323,6 +324,7 @@ def test_missing_prerequisite_stops_before_receipt(isolated, monkeypatch):
 
 def test_interactive_cancel_and_eof_do_not_mutate(isolated, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _: "n")
     assert cli.setup(options(yes=False, search="skip")) == 0
     assert not cli.state_path().exists() and not isolated[1]

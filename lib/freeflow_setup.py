@@ -78,6 +78,11 @@ def default_agent_dir(home: Path | None = None) -> Path:
     return (home or Path.home()) / ".pi/agent"
 
 
+def supported() -> bool:
+    major = platform.mac_ver()[0].split(".")[0]
+    return platform.system() == "Darwin" and platform.machine() == "arm64" and major.isdigit() and int(major) >= 15
+
+
 def compare_versions(lhs: str, rhs: str) -> int:
     a = [int(p) for p in lhs.split(".")]
     b = [int(p) for p in rhs.split(".")]
@@ -414,6 +419,9 @@ def download_verified(url: str, expected_sha256: str, destination: Path) -> None
                 raise SetupError("Freeflow release archive exceeds size limit.")
             target.write(block)
             digest.update(block)
+            delay = size / 25_000_000 - (time.monotonic() - started)
+            if delay > 0:
+                time.sleep(delay)
     if digest.hexdigest() != expected_sha256:
         raise SetupError("Freeflow release archive SHA-256 mismatch; nothing was installed.")
 
@@ -564,14 +572,36 @@ def has_active_peekaboo(agent_dir: Path) -> bool:
     return isinstance(entry, dict) and entry.get("enabled", True) is not False
 
 
-def configure_mcp(agent_dir: Path, *, cli_path: Path = APP / CLI_REL, disable_peekaboo: bool = True, home: Path | None = None) -> dict:
+def _enabled_entry(servers, cli_path):
+    """Preserve custom timeouts, tool exposure, and other user preferences."""
+    if "freeflow" not in servers:
+        return mcp_entry(cli_path)
+    entry = servers["freeflow"]
+    if not isinstance(entry, dict) or entry.get("command") != str(cli_path) or entry.get("args") != ["mcp"]:
+        raise SetupError("Custom Freeflow MCP command; review mcp.json before enabling it. No entry was replaced.")
+    return {**entry, "enabled": True}
+
+
+def desktop_snapshot(agent_dir):
+    _, doc = _load_mcp(agent_dir)
+    servers = doc["mcpServers"]
+    # Bind only the affected records. The digest is never used to reconstruct
+    # values or show private configuration in a report.
+    entries = {k: servers[k] for k in ("freeflow", "peekaboo") if k in servers}
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def configure_mcp(agent_dir: Path, *, cli_path: Path = APP / CLI_REL, disable_peekaboo: bool = True,
+                  home: Path | None = None, expected=None) -> dict:
+    if expected is not None and desktop_snapshot(agent_dir) != expected:
+        raise SetupError("Desktop settings changed; review the Freeflow plan again.")
     path, doc = _load_mcp(agent_dir)
     servers = doc["mcpServers"]
     peekaboo_disabled = False
     if disable_peekaboo and isinstance(servers.get("peekaboo"), dict) and servers["peekaboo"].get("enabled", True) is not False:
         servers["peekaboo"] = {**servers["peekaboo"], "enabled": False}
         peekaboo_disabled = True
-    servers["freeflow"] = mcp_entry(cli_path)
+    servers["freeflow"] = _enabled_entry(servers, cli_path)
     _write_atomic_json(path, doc)
     _write_atomic_json(desktop_policy_path(home), {"schemaVersion": 1, "controller": "freeflow"})
     return {"configPath": str(path), "peekabooDisabled": peekaboo_disabled}
@@ -585,7 +615,7 @@ def set_desktop_controller(agent_dir: Path, controller: str, *, cli_path: Path =
     if controller == "freeflow":
         if not cli_path.exists():
             raise SetupError(f"Freeflow CLI not found at {cli_path}. Install Freeflow first.")
-        servers["freeflow"] = mcp_entry(cli_path)
+        servers["freeflow"] = _enabled_entry(servers, cli_path)
         if isinstance(servers.get("peekaboo"), dict):
             servers["peekaboo"] = {**servers["peekaboo"], "enabled": False}
     elif controller == "peekaboo":
@@ -663,22 +693,34 @@ def collect(
     if requested == "adopt":
         return {"kind": "managed", "channel": "stable", "adopt": True}
     if requested == "managed":
+        if is_macos is None and not supported():
+            raise SetupError("Freeflow requires Apple Silicon and macOS 15 or newer.")
         return {"kind": "managed", "channel": "stable"}
     if requested == "existing":
         return {"kind": "existing"}
 
-    # Preserve saved choice if present.
-    if previous and isinstance(previous.get("freeflow"), dict):
-        saved = previous["freeflow"]
-        if saved.get("kind") in {"managed", "existing", "skip"}:
-            return dict(saved)
-
-    # Existing Peekaboo user upgrading without explicit flag: preserve Peekaboo.
+    # Only a fresh setup gets defaults. A repair or unrelated feature addition
+    # must not undo a desktop switch, adopt an independent app, or opt in an
+    # older profile that has never been offered Freeflow.
+    if requested == "enable":
+        return {"kind": "existing"} if ownership(app_path, home) == "independent" else {"kind": "managed", "channel": "stable"}
     if has_active_peekaboo(agent_dir):
         return {"kind": "skip", "reason": "peekaboo-preserved"}
-
-    # Fresh macOS install: Freeflow is enabled by default!
+    _, doc = _load_mcp(agent_dir)
+    entry = doc["mcpServers"].get("freeflow")
+    if isinstance(entry, dict) and entry.get("enabled") is False:
+        return {"kind": "skip"}
+    if previous:
+        saved = previous.get("freeflow")
+        if not saved:
+            return {"kind": "skip", "reason": "not-selected"}
+        if saved.get("kind") == "skip":
+            return dict(saved)
+    if is_macos is None and not supported():
+        return {"kind": "skip", "reason": "not-selected"}
     own = ownership(app_path, home)
+    if previous and own == "missing" and previous.get("status") != "incomplete":
+        return {"kind": "skip"}
     if own == "independent":
         # Respect existing standalone app; wire MCP without hijacking its updater unless user opts into adopt.
         return {"kind": "existing"}
@@ -702,12 +744,17 @@ def describe(selection: dict, *, app_path: Path = APP, home: Path | None = None)
         print("  Desktop control: preserving existing Peekaboo setup (switch anytime with `pi-shared desktop use freeflow`).")
 
 
-def apply_setup(selection: dict, agent_dir: Path, *, app_path: Path = APP, home: Path | None = None) -> None:
+def apply_setup(selection: dict, agent_dir: Path, *, app_path: Path = APP, home: Path | None = None, expected=None) -> None:
     kind = (selection or {}).get("kind", "skip")
     if kind == "skip":
         return
+    if expected is not None and desktop_snapshot(agent_dir) != expected:
+        raise SetupError("Desktop settings changed; review the Freeflow plan again.")
+    _enabled_entry(_load_mcp(agent_dir)[1]["mcpServers"], app_path / CLI_REL)
     if kind == "managed":
         own = ownership(app_path, home)
+        if own == "unknown":
+            raise SetupError("Unexpected app at /Applications/Freeflow.app; inspect it before continuing.")
         if selection.get("adopt"):
             info = app_info(app_path)
             if not info["present"] or info["bundleId"] != BUNDLE_ID or not info["cliPresent"]:
@@ -718,26 +765,26 @@ def apply_setup(selection: dict, agent_dir: Path, *, app_path: Path = APP, home:
         elif own in {"missing", "legacy"}:
             manifest = fetch_manifest()
             install_or_upgrade_app(manifest, app_path=app_path, home=home, is_upgrade=False)
+        elif own == "independent":
+            raise SetupError("Freeflow has its own updater. Choose --freeflow existing or explicitly adopt it.")
         else:
-            info = app_info(app_path)
-            if info["present"] and info["version"]:
-                write_management_receipt(info["version"], channel="stable", app_path=app_path, home=home)
-        configure_mcp(agent_dir, cli_path=app_path / CLI_REL, disable_peekaboo=True, home=home)
+            verify_bundle_signature(app_path)
     elif kind == "existing":
         info = app_info(app_path)
         if not info["present"] or not info["cliPresent"]:
             raise SetupError("Freeflow.app with embedded CLI not found in /Applications; install Freeflow first or use --freeflow managed.")
-        configure_mcp(agent_dir, cli_path=app_path / CLI_REL, disable_peekaboo=True, home=home)
+        verify_bundle_signature(app_path)
+    configure_mcp(agent_dir, cli_path=app_path / CLI_REL, home=home, expected=expected)
 
 
 def update_freeflow(data: dict, *, plan: bool = False, app_path: Path = APP, home: Path | None = None) -> None:
     if platform.system() != "Darwin":
         return
     own = ownership(app_path, home)
-    saved_kind = (data.get("freeflow") or {}).get("kind")
     info = app_info(app_path)
 
-    if saved_kind == "managed" or own == "managed":
+    # A later explicit release overrides even a legacy 'managed' setup receipt.
+    if own == "managed":
         if plan:
             print(f"  Freeflow (managed): installed {info.get('version') or 'missing'}; checks {GITHUB_REPO} stable release on update.")
             return
@@ -748,7 +795,9 @@ def update_freeflow(data: dict, *, plan: bool = False, app_path: Path = APP, hom
                 print(f"  Freeflow updated -> {outcome['version']} (build {outcome['build']}).")
             else:
                 print(f"  Freeflow {outcome['version']} is current.")
-        except SetupError as exc:
+        except (SetupError, OSError, ValueError, http.client.HTTPException) as exc:
+            if not isinstance(exc, SetupError):
+                exc = "check network and app permissions"
             # Advisory isolation: never abort unrelated module updates when Freeflow has
             # no published release yet, is offline, or is busy with an active task.
             print(f"  ! Freeflow (managed): skipped update ({exc}); existing installation preserved.")
@@ -756,7 +805,8 @@ def update_freeflow(data: dict, *, plan: bool = False, app_path: Path = APP, hom
 
     if own == "independent":
         print(f"  Freeflow (independently installed): {info.get('version') or 'unknown'}; not updated by pi-shared.")
-        print("  Stay independent with Freeflow's own updater, or run `pi-shared freeflow adopt` to manage updates here.")
+        if plan:
+            print("  Use pi-shared features freeflow to review updater ownership.")
     elif own == "legacy":
         print("  Freeflow: legacy dev bundle (org.desktop-engine.DesktopLive) detected; run `pi-shared freeflow apply` to install com.gtlabs.freeflow.")
 
@@ -813,6 +863,11 @@ def _populate_inventory(rep: dict, agent_dir: Path, *, app_path: Path = APP, hom
     return info
 
 
+def _plan_id(rep, agent_dir):
+    payload = json.dumps(["apply", str(agent_dir), rep["evidence"], desktop_snapshot(agent_dir)], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def main(argv: list[str], lock) -> int:
     action = argv[0] if argv and argv[0] in {"plan", "status", "apply", "check", "adopt", "release"} else "unknown"
     rep = _report(action)
@@ -826,12 +881,14 @@ def main(argv: list[str], lock) -> int:
         args = parser.parse_args(argv)
         agent_dir = Path(args.agent_dir).expanduser().resolve() if args.agent_dir else default_agent_dir()
         info = _populate_inventory(rep, agent_dir)
-        plan_payload = json.dumps({"action": "apply", "agentDir": str(agent_dir), "ownership": rep["evidence"]["ownership"],
-                                   "mcpConfigured": rep["evidence"]["mcpConfigured"], "controller": rep["evidence"]["controller"]}, sort_keys=True)
-        plan_id = hashlib.sha256(plan_payload.encode()).hexdigest()
+        def reviewed_snapshot():
+            _populate_inventory(rep, agent_dir)
+            if args.expected_plan and args.expected_plan != _plan_id(rep, agent_dir):
+                raise SetupError("Freeflow plan is stale. Review it again.")
+            return desktop_snapshot(agent_dir)
 
         if args.action in {"plan", "status"}:
-            rep["planId"] = plan_id
+            rep["planId"] = _plan_id(rep, agent_dir)
             if not info["present"] or info["legacy"]:
                 rep["actions"].append(f"Download, verify (Team {TEAM_ID}, {BUNDLE_ID}), and install Freeflow.app into {APP}.")
                 rep["actions"].append("Record pi-shared updater ownership in ~/Library/Application Support/Freeflow/management.json.")
@@ -846,14 +903,19 @@ def main(argv: list[str], lock) -> int:
         elif args.action == "apply":
             if not args.yes:
                 raise SetupError("Apply requires --yes approval.")
-            if args.expected_plan and args.expected_plan != plan_id:
-                raise SetupError("Plan ID is stale; rerun plan before apply.")
             with lock():
+                expected = reviewed_snapshot()
+                info = app_info()
+                _enabled_entry(_load_mcp(agent_dir)[1]["mcpServers"], APP / CLI_REL)
                 if not info["present"] or info["legacy"]:
+                    if not supported():
+                        raise SetupError("Freeflow requires Apple Silicon and macOS 15 or newer.")
                     manifest = fetch_manifest()
                     outcome = install_or_upgrade_app(manifest)
                     rep["actions"].append(f"Installed verified Freeflow.app {outcome['version']} into {APP} (managed by pi-shared).")
-                res = configure_mcp(agent_dir, disable_peekaboo=True)
+                else:
+                    verify_bundle_signature(APP)
+                res = configure_mcp(agent_dir, expected=expected)
                 rep["actions"].append(f"Configured Freeflow MCP in {res['configPath']}.")
                 if res["peekabooDisabled"]:
                     rep["actions"].append("Disabled Peekaboo MCP entry so only Freeflow is active.")
@@ -868,7 +930,7 @@ def main(argv: list[str], lock) -> int:
             if not args.yes:
                 raise SetupError("Adopt requires --yes approval.")
             with lock():
-                apply_setup({"kind": "managed", "adopt": True}, agent_dir)
+                apply_setup({"kind": "managed", "adopt": True}, agent_dir, expected=reviewed_snapshot())
             _populate_inventory(rep, agent_dir)
             rep["actions"].append("Adopted existing Freeflow.app into pi-shared managed updates and wired MCP.")
             rep["summary"] = "Freeflow adopted into pi-shared updates."
@@ -877,6 +939,7 @@ def main(argv: list[str], lock) -> int:
             if not args.yes:
                 raise SetupError("Release requires --yes approval.")
             with lock():
+                reviewed_snapshot()
                 removed = remove_management_receipt()
             _populate_inventory(rep, agent_dir)
             rep["actions"].append("Removed pi-shared management receipt; Freeflow's standalone updater is re-enabled." if removed else "No pi-shared management receipt was present.")
@@ -903,8 +966,9 @@ def main(argv: list[str], lock) -> int:
             rep["summary"] = f"Freeflow {info.get('version')} verified; local resident is {rep['evidence']['access']}."
             rep["ok"] = True
         code = 0
-    except SetupError as exc:
-        rep["errors"].append(str(exc))
+    except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
+        rep["errors"].append(str(exc) if isinstance(exc, RuntimeError) else
+                             "Freeflow setup failed. Check network and local permissions, then retry.")
         code = 1
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
@@ -912,6 +976,8 @@ def main(argv: list[str], lock) -> int:
         print(json.dumps(rep, sort_keys=True))
     else:
         print(rep["summary"])
+        if action == "check" and rep["ok"]:
+            print("  Permissions: " + ", ".join(f"{k}: {v}" for k, v in rep["evidence"]["permissions"].items()))
         for k in ("actions", "warnings", "errors", "nextSteps"):
             for item in rep[k]:
                 print(f"  {k}: {item}")
