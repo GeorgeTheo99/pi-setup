@@ -86,6 +86,7 @@ def test_small_terminal_fails_with_cli_alternative(size):
 
 def test_default_cli_prompts_only_for_approval(isolated, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     prompts = []
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "n")
     monkeypatch.setattr(cli, "choose", lambda *args: pytest.fail("CLI must not open menus"))
@@ -99,6 +100,7 @@ def test_cli_rerun_never_repeats_component_questions(isolated, monkeypatch):
     before = cli.state_path().read_bytes()
     isolated[1].clear()
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _: "n")
     monkeypatch.setattr(cli.setup_menu, "choose_many", lambda *a, **k: pytest.fail("no checklist"))
     monkeypatch.setattr(cli, "choose", lambda *a: pytest.fail("no menu"))
@@ -200,7 +202,7 @@ def test_guided_approval_includes_full_plan_and_warnings(isolated, monkeypatch):
     assert not isolated[1] and not list(isolated[0].iterdir())
 
 
-def run_pty(tmp_path, arguments, actions, *, home_name="home"):
+def run_pty(tmp_path, arguments, actions, *, home_name="home", command=("setup",), size=(24, 80)):
     """Exercise real argparse/curses; replace only platform prerequisites and apply."""
     import fcntl
     import pty
@@ -208,7 +210,7 @@ def run_pty(tmp_path, arguments, actions, *, home_name="home"):
     import termios
 
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
     home = tmp_path / home_name
     home.mkdir()
     script = """
@@ -233,7 +235,7 @@ assert restored == original, ('terminal settings not restored', original, restor
 sys.exit(result)
 """
     process = subprocess.Popen([sys.executable, "-B", "-c", script, str(Path(__file__).parent),
-                                "setup", *arguments], stdin=slave, stdout=slave, stderr=slave,
+                                *command, *arguments], stdin=slave, stdout=slave, stderr=slave,
                                env={"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color",
                                     "PYTHONDONTWRITEBYTECODE": "1"})
     output = b""
@@ -305,10 +307,30 @@ def test_real_unicode_plan_uses_escaped_cells_without_overwrite(tmp_path):
     assert "Text uses JSON escapes" in screen
 
 
-def test_real_cli_default_only_requests_confirmation(tmp_path):
-    code, output = run_pty(tmp_path, [], [("Apply this plan? [y/N]", b"n\r")])
-    assert code == 0 and "Model connection:" not in output
-    assert "Modules: pi-shared\r\n" in output or "Modules: pi-shared\n" in output
+@pytest.mark.parametrize("size", [(24, 80), (18, 44)])
+def test_default_checklist_then_decline(tmp_path, size):
+    code, output = run_pty(tmp_path, [], [("Set up Pi Shared", b"\r"), ("Cancel without changes", b"\r")], size=size)
+    assert code == 0 and "Cancelled; no installation changes made." in output
+    assert "Web search" in output and "Native providers" in output
+    for unwanted in ("Model connection:", "Optional Omnigent", "Command:", "Setup plan (", "Brave credential"):
+        assert unwanted not in output
+
+
+def test_home_and_checklist_escape(tmp_path):
+    code, output = run_pty(tmp_path, [], [("Set up Pi Shared", b"\r"), ("Pi is included", b"\x1b")], command=())
+    assert code == 130 and "Cancelled" in output
+
+
+def test_explicit_setup_flags_keep_plain_confirmation(tmp_path):
+    code, output = run_pty(tmp_path, ["--no-freeflow"], [("Apply this plan? [y/N]", b"n\r")])
+    assert code == 0 and "Model connection:" not in output and "Modules: pi-shared" in output
+
+
+def test_checklist_scrolls_at_phone_width_and_keeps_checked_rows():
+    choices = {str(i): "Choose an item with wrapped text " + str(i) for i in range(8)}
+    screen = Screen([Curses.KEY_DOWN] * 7 + [32, 10], (12, 40))
+    assert cli.setup_menu._screen(screen, "Select", choices, True, (), Curses, initial=["0"]) == ["0", "7"]
+    assert any("> [x]" in line for line in screen.frames[-1])
 
 
 @pytest.mark.parametrize("selection", ["with", "mode", "url"])

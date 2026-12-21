@@ -25,10 +25,11 @@ versions without `brew trust`, omit that first command.
 ```bash
 brew trust --formula georgetheo99/tap/pi-shared
 brew install georgetheo99/tap/pi-shared
-pi-shared -h                            # setup paths and lifecycle commands
+pi-shared                               # interactive home and feature manager
 pi-shared setup -h                      # every setup option and preview-first recipes
-pi-shared setup                         # resolve saved/default choices, show plan, confirm
-pi-shared setup --guided                # optional arrow-key menus (0.1.17+)
+pi-shared setup                         # choose features and approve on a fresh Mac
+pi-shared features freeflow             # add Freeflow without rerunning setup
+pi-shared setup --guided                # advanced questionnaire
 pi-shared setup --with model-gateway --plan # direct + gateway; read-only preview
 pi-shared setup --mode cloud --plan     # read-only preview; no downloads or commands
 pi-shared setup --local                 # local topology; oMLX guidance unless explicitly selected
@@ -58,9 +59,9 @@ Routine maintenance is `pi-shared update` (also **bare `pi update`** with packag
 0.1.11+): it remembers the selected setup,
 updates its owning package/source and selected modules, refreshes the launcher
 config (offline, via `pi --launcher-refresh`), and verifies the result.
-`pi-shared update --plan` is read-only. Output is one line per stage with a module
-summary and one "Not verified" footer; add `--verbose` for full installer and
-check output ([details](docs/updates.md#output)). Explicit `pi update` arguments retain
+`pi-shared update --plan` is read-only. A successful interactive update offers
+new features after verification. Use `--no-suggestions` for a quiet terminal
+update, or `--verbose` for full installer and check output ([details](docs/updates.md#output)). Explicit `pi update` arguments retain
 stock behavior; use `pi update --extensions` for Pi package updates only.
 Updates never touch software, services,
 or models beyond the recorded selection. See [update ownership and safety](docs/updates.md),
@@ -124,11 +125,23 @@ join the relevant network, authenticate native providers, and obtain/configure
 models separately. Setup does not test inference or download LLM weights;
 Omnigent/recovery flags are checks/guidance, not installers.
 
-## CLI-first setup (0.1.17+)
+## Feature manager (0.1.85+)
 
-Setup resolves explicit flags, then saved selections, then defaults
-identically in terminals and scripts. Plain `pi-shared setup` prints the plan and
-asks only `Apply this plan? [y/N]`; it never launches a component questionnaire.
+`pi-shared` opens the terminal home. Plain `pi-shared setup` opens a checklist
+on a fresh Mac, then asks only for selected connections and final approval.
+Space toggles features; Enter continues. Native providers and Freeflow (Apple
+Silicon, macOS 15+) are initially selected unless a desktop choice conflicts.
+Search needs either a compatible endpoint or a Brave key, so it starts off.
+Escape before approval makes no changes.
+
+Returning users get **Manage features** instead. `pi-shared features` opens the
+same manager, or prints a table when redirected. `pi-shared features --json`
+is an offline schema-v1 inventory for Pi's `/setup`. The optional `--agent-dir`
+selects a profile for desktop inventory only. States describe saved configuration,
+not live health. Disabling a desktop tool or search does not remove an app or
+stop a service. A full teardown still requires explicit `uninstall` approval.
+
+Flag-driven setup resolves explicit flags, saved selections, then defaults.
 The focused existing-gateway flow below (0.1.18+) also collects missing
 endpoint/key-file references on a normal interactive terminal. Other missing
 required inputs fail with the flag needed to fix them.
@@ -138,7 +151,7 @@ Omnigent/recovery checks.
 ```bash
 pi-shared setup --mode direct --plan  # read-only preview
 pi-shared setup --mode direct --yes   # explicitly apply
-pi-shared setup --guided              # optional keyboard UI
+pi-shared setup --guided              # advanced questionnaire
 ```
 
 `--guided` offers arrow-key selection, Space to toggle checklist additions, and
@@ -157,8 +170,7 @@ alternative, not a typed-options fallback. No new Python dependency is installed
 
 Saved selections are preserved without removing existing services. Declining
 approval or cancelling before it writes no keys or configuration and starts no
-services. Package **0.1.16** used the previous typed questionnaire; update to
-**0.1.17 or newer** for CLI-first setup and `--guided`.
+services. Use explicit flags for scripts and terminals without curses.
 
 Search choices are **local Brave broker**, **existing compatible MCP endpoint**,
 or **skip provisioning**. Local setup explains how to obtain a Brave API key and

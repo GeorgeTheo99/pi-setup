@@ -64,7 +64,7 @@ if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
   if [ -t 1 ]; then STEP=$'\033[1m▶\033[0m'; OK=$'\033[32m✓\033[0m'; fi
   if [ -t 2 ]; then WARN=$'\033[33m!\033[0m'; FAIL=$'\033[31m✗\033[0m'; fi
 fi
-log()    { printf '%s %s\n' "$STEP" "$*"; }
+log()    { if [ "${PI_SETUP_BRIEF:-0}" != 1 ] || [ "$COMPACT" -eq 0 ]; then printf '%s %s\n' "$STEP" "$*"; fi; }
 ok()     { printf '%s %s\n' "$OK" "$*"; }
 warn()   { printf '%s %s\n' "$WARN" "$*" >&2; }
 die()    { printf '%s %s\n' "$FAIL" "$*" >&2; exit 1; }

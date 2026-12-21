@@ -355,6 +355,9 @@ def inspect(args, report):
         raise SetupError("MCP configuration must be an object with an object mcpServers field.")
     servers = document.get("mcpServers", {})
     existing = servers.get("peekaboo")
+    freeflow = servers.get("freeflow")
+    if isinstance(freeflow, dict) and freeflow.get("enabled", True) is not False and args.action == "apply":
+        raise SetupError("Freeflow is enabled. Disable it in Manage features before setting up Peekaboo.")
     report["evidence"]["configuration"] = "conflict" if "peekaboo" in servers else "missing"
     for name, server in servers.items():
         if name != "peekaboo" and (name.casefold() == "peekaboo" or

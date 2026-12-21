@@ -37,6 +37,10 @@ import freeflow_setup
 import pi_jobs_setup
 import search_setup
 import setup_menu
+import features
+import feature_menu
+
+VERSION = "0.1.85"
 
 FORMULA = "georgetheo99/tap/pi-shared"
 MODULES = {"pi-shared", "model-gateway", "local_web_search", "pi-jobs"}
@@ -295,7 +299,9 @@ def adopt_jobs(args, previous, directory):
         return 0
     if platform.system() != "Darwin":
         raise RuntimeError("Service setup currently supports macOS only.")
-    if not args.yes and (not sys.stdin.isatty() or input("Apply this plan? [y/N] ").strip().lower() not in {"y", "yes"}):
+    if not args.yes and not setup_menu.can_prompt():
+        raise RuntimeError("Setup needs a terminal or --yes. Use --plan to inspect without changes.")
+    if not args.yes and input("Apply this plan? [y/N] ").strip().lower() not in {"y", "yes"}:
         print("Cancelled; no installation changes made.")
         return 0
     with update_lock():
@@ -317,12 +323,29 @@ def adopt_jobs(args, previous, directory):
     return 0
 
 
+def saved_environment(data):
+    """Apply the saved profile and paths, not overrides in the invoking shell."""
+    exclude = ("PI_SHARED_", "PI_SETUP_", "PI_LAUNCHER_", "MODEL_GATEWAY_", "GATEWAY_VISION_",
+               "LOCAL_SEARCH_", "BROWSER_WORKER_", "WEBSEARCH_", "DECODO_", "MCP_PORT", "MCP_TAILNET_", "PI_JOBS_")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(exclude)}
+    env.update(data.get("settings", {}))
+    env.update(PI_SETUP_CODE_ROOT=data["code_root"], PI_SHARED_AGENT_DIR=data["agent_dir"],
+               PI_SHARED_BOOTSTRAP_LAUNCHERS="1" if data.get("bootstrap_launchers") else "0",
+               PI_SHARED_CLI_OUT=data.get("cli_file", str(Path.home() / ".pi/launcher.json")))
+    if "launchers_file" in data:
+        env["PI_SHARED_LAUNCHERS_OUT"] = data["launchers_file"]
+    env["PI_LAUNCHER_CONFIG"] = env["PI_SHARED_CLI_OUT"]
+    return env
+
+
 def setup(args):
     guided = getattr(args, "guided", False)
     if guided and args.yes:
         raise RuntimeError("--guided cannot be combined with --yes; use flags for unattended setup.")
-    # Plans always bypass the UI, even with --guided. Normal setup is CLI-first.
-    interactive = guided and not args.plan
+    # Explicit flags retain the scriptable interface. A feature request is
+    # an internal, focused flow, never a way to bypass final approval.
+    feature = getattr(args, "feature", None)
+    interactive = (guided or bool(feature)) and not args.plan
     if interactive:
         setup_menu.require_terminal()
     elif not args.plan:
@@ -331,6 +354,10 @@ def setup(args):
     if state_path().is_symlink():
         raise RuntimeError("Refusing unsafe setup state file.")
     previous = read_state(allow_incomplete=True) if state_path().exists() else None
+    if feature:
+        if previous != args.expected:
+            raise RuntimeError("Setup changed; reopen Manage features.")
+        selected = feature_menu.prepare(args, previous)
     if getattr(args, "pi_jobs_adopt", False):
         if getattr(args, "pi_jobs", None) != "local":
             raise RuntimeError("--pi-jobs-adopt requires --pi-jobs local")
@@ -354,7 +381,7 @@ def setup(args):
                           or set(getattr(args, "access", [])) & {"model-gateway", "omlx"}
                           or args.mode in {"cloud", "local", "both"}):
         raise RuntimeError("Existing gateway access conflicts with local gateway/oMLX options; refusing to mix them.")
-    collect_components(args, previous, interactive)
+    collect_components(args, previous, interactive and not feature)
     saved_gateway = previous.get("external_gateway") if previous else None
     saved_direct = previous and previous.get("mode") == "direct"
     additions = getattr(args, "access", []) or []
@@ -389,7 +416,7 @@ def setup(args):
         # Plain terminal input is available for explicit remote intent without
         # enabling curses or the unrelated guided component questionnaire.
         prompt_gateway = interactive or (remote_intent and not args.yes and not args.plan
-                                         and sys.stdin.isatty() and sys.stdout.isatty())
+                                         and setup_menu.can_prompt())
         saved = saved_gateway or {}
         url = args.gateway_url if args.gateway_url is not None else saved.get("url")
         key_file = args.gateway_key_file if args.gateway_key_file is not None else saved.get("key_file")
@@ -441,7 +468,9 @@ def setup(args):
 
     # pi-jobs' installer recovers its own settings from its LaunchAgent; a calling
     # shell's PI_JOBS_* must not silently override them.
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_JOBS_", "PI_SETUP_PI_JOBS_"))}
+    focused = feature and previous
+    env = saved_environment(previous) if focused else {
+        k: v for k, v in os.environ.items() if not k.startswith(("PI_JOBS_", "PI_SETUP_PI_JOBS_"))}
     if previous:
         # A rerun preserves selected paths and policy, not a reset to defaults.
         for key, value in previous.get("settings", {}).items():
@@ -464,7 +493,8 @@ def setup(args):
     env.setdefault("MCP_TAILNET_HOST", "")
     # Only explicit approved setup may change ingress; routine update ignores
     # calling-shell overrides and recovers the recorded service settings.
-    env.update({key: os.environ[key] for key in ("MCP_TAILNET_HOST", "MCP_TAILNET_PORT") if key in os.environ})
+    if not focused:
+        env.update({key: os.environ[key] for key in ("MCP_TAILNET_HOST", "MCP_TAILNET_PORT") if key in os.environ})
     if "MCP_TAILNET_HOST" in env or "MCP_TAILNET_PORT" in env:
         update_support.validate_tailnet_settings(env.get("MCP_TAILNET_HOST", ""), env.get("MCP_TAILNET_PORT", "8891"))
     env["PI_SHARED_DIRECT_ENABLED"] = str(int("direct" in args.model_access))
@@ -483,16 +513,22 @@ def setup(args):
         raise RuntimeError("Existing gateway setup requires CLI bootstrap; remove PI_SHARED_BOOTSTRAP_LAUNCHERS=0.")
     code_root = Path(env.get("PI_SETUP_CODE_ROOT", str(Path.home() / ".local/share/pi-shared/modules"))).expanduser().resolve()
     args.search_selection, args.search_secrets = search_setup.collect(
-        args, previous, env, code_root, interactive and not remote, choose)
+        args, previous, env, code_root, "search" in selected if feature else interactive and not remote, choose)
     args.with_search = args.search_selection["kind"] == "local"
     managed_jobs = bool(previous and "pi-jobs" in previous["modules"])
     if managed_jobs and getattr(args, "pi_jobs", None) not in (None, "local", "skip"):
         raise RuntimeError(MANAGED_JOBS)
     args.pi_jobs_selection, args.pi_jobs_secrets = pi_jobs_setup.collect(
-        args, previous, interactive and not remote and not managed_jobs, choose)
+        args, previous, ("pi-jobs" in selected if feature else interactive and not remote) and not managed_jobs, choose)
     selected_agent_dir = Path(env.get("PI_SHARED_AGENT_DIR", str(Path.home() / ".pi/agent"))).expanduser().resolve()
-    args.freeflow_selection = freeflow_setup.collect(
-        getattr(args, "freeflow", None), getattr(args, "no_freeflow", False), previous, selected_agent_dir)
+    if feature and previous:
+        # Focused changes must not wire or re-enable unrelated desktop tools.
+        args.freeflow_selection = previous.get("freeflow", {"kind": "skip", "reason": "not-selected"})
+    else:
+        args.freeflow_selection = freeflow_setup.collect(
+            getattr(args, "freeflow", None), getattr(args, "no_freeflow", False), previous, selected_agent_dir)
+    args.desktop_snapshot = (freeflow_setup.desktop_snapshot(selected_agent_dir)
+                             if args.freeflow_selection["kind"] != "skip" and not focused else None)
     flags = ["--minimal"]
     modules = ["pi-shared"]
     if args.mode not in {"later", "existing-gateway", "direct"}:
@@ -534,30 +570,37 @@ def setup(args):
         flags.append("--with-omnigent")
     plan = StringIO()
     with redirect_stdout(plan):
-        print("Setup plan (Homebrew installation alone does not run this):")
-        print(f"  Modules: {', '.join(modules)}\n  Writable module root: {code_root}")
-        print(f"  Model access: {', '.join(args.model_access) or 'configure later'}")
-        print("  Install locked module dependencies, wire Pi profiles and CLI routing, start selected services, run doctor.")
-        print("  Remove only recognized legacy shell wiring with a private backup; no new shell startup hooks.")
-        print("  Existing selected services may restart. Unselected modules/services are not removed or stopped.")
-        print("  No browser or LLM weights are downloaded.")
+        if feature:
+            feature_menu.review(args, modules, selected_agent_dir, gateway, previous)
+        else:
+            print("Setup plan (Homebrew installation alone does not run this):")
+            print(f"  Modules: {', '.join(modules)}\n  Writable module root: {code_root}")
+            print(f"  Model access: {', '.join(args.model_access) or 'configure later'}")
+            print("  Install locked module dependencies, wire Pi profiles and CLI routing, start selected services, run doctor.")
+            print("  Remove only recognized legacy shell wiring with a private backup; no new shell startup hooks.")
+            print("  Existing selected services may restart. Unselected modules/services are not removed or stopped.")
+            print("  No browser or LLM weights are downloaded.")
         if "local_web_search" in modules and "MCP_TAILNET_HOST" in env:
             host = env["MCP_TAILNET_HOST"]
             print(f"  Search tailnet ingress: {host or 'disabled'}; loopback port {env.get('MCP_TAILNET_PORT', '8891')}; Serve routing managed separately.")
-        print("  Command: " + shlex.join([str(ROOT / "install.sh"), *flags]))
-        print(f"  oMLX: {args.omlx or 'not selected'}; recovery: {args.recovery}; Omnigent checks: {bool(args.with_omnigent)}")
-        if direct:
-            print("  Direct-only policy: native Pi providers; no gateway catalog reads or gateway profile generation.")
-            print("  Shared installer must support --direct-only; generated policy is verified before completion.")
-        if gateway:
-            print(f"  Direct external gateway: {gateway['url']}")
-            print(f"  Existing key file reference: {gateway['key_file']} (owner-only 0600; contents never copied into the receipt)")
-            print(f"  Private HTTP explicitly allowed: {gateway['allow_private_http']}")
-            print(f"  Authenticated catalog read: GET {urllib.parse.urlsplit(gateway['url']).path}/v1/models/canonical; no inference requests.")
-            print("  No local gateway or oMLX service installed; no remote service operations or credential provisioning.")
-        search_setup.describe(args.search_selection)
-        pi_jobs_setup.describe(args.pi_jobs_selection)
-        freeflow_setup.describe(args.freeflow_selection)
+        if not feature:
+            print("  Command: " + shlex.join([str(ROOT / "install.sh"), *flags]))
+            print(f"  oMLX: {args.omlx or 'not selected'}; recovery: {args.recovery}; Omnigent checks: {bool(args.with_omnigent)}")
+            if direct:
+                print("  Direct-only policy: native Pi providers; no gateway catalog reads or gateway profile generation.")
+                print("  Shared installer must support --direct-only; generated policy is verified before completion.")
+            if gateway:
+                print(f"  Direct external gateway: {gateway['url']}")
+                print(f"  Existing key file reference: {gateway['key_file']} (owner-only 0600; contents never copied into the receipt)")
+                print(f"  Private HTTP explicitly allowed: {gateway['allow_private_http']}")
+                print(f"  Authenticated catalog read: GET {urllib.parse.urlsplit(gateway['url']).path}/v1/models/canonical; no inference requests.")
+                print("  No local gateway or oMLX service installed; no remote service operations or credential provisioning.")
+        if not feature or args.search_selection["kind"] != "skip":
+            search_setup.describe(args.search_selection)
+        if not feature or args.pi_jobs_selection["kind"] != "skip":
+            pi_jobs_setup.describe(args.pi_jobs_selection)
+        if not feature:
+            freeflow_setup.describe(args.freeflow_selection)
         if adopt:
             print(f"  pi-jobs: take over the existing LaunchAgent (now running {adopt}); it is rebuilt from "
                   "the managed module with the same state directory and proxy host names.")
@@ -570,7 +613,8 @@ def setup(args):
         if overrides and args.search_selection["kind"] not in {"skip", "own"}:
             print("  Search environment overrides remain active: " + ", ".join(overrides) +
                   ". Review/remove conflicting overrides in the shell that launches Pi; values are not shown.")
-    print(plan.getvalue(), end="")
+    if not feature:
+        print(plan.getvalue(), end="")
     if args.plan:
         next_steps(args, code_root)
         return 0
@@ -587,7 +631,7 @@ def setup(args):
     if args.resume_omlx_package and update_support.omlx_version() != previous["omlx_version"]:
         raise RuntimeError("Partially installed oMLX package changed; reconcile it before retrying setup")
     if not args.yes:
-        if not sys.stdin.isatty():
+        if not setup_menu.can_prompt():
             raise RuntimeError("Setup needs a terminal or --yes. Use --plan to inspect without changes.")
         if interactive:
             approved = setup_menu.confirm(plan.getvalue())
@@ -604,9 +648,22 @@ def setup(args):
             raise RuntimeError("Setup receipt changed during approval; rerun to review the current selection.")
         if args.pi_jobs_selection["kind"] == "local" and pi_jobs_setup.unowned_server(previous) != adopt:
             raise RuntimeError("The pi-jobs installation changed during approval; rerun setup")
+        if args.desktop_snapshot is not None and args.desktop_snapshot != freeflow_setup.desktop_snapshot(selected_agent_dir):
+            raise RuntimeError("Desktop settings changed; review setup again.")
+        if feature and "model-gateway" in modules and features.independent_gateway(previous):
+            raise RuntimeError("An independent gateway is installed. Connect to it instead; no setup changes made.")
+        args.feature_preferences = dict((previous or {}).get("feature_preferences", {}))
+        if feature == "fresh":
+            # A reviewed checklist is a decision, not an invitation to ask again.
+            for row in features.inventory(agent=selected_agent_dir):
+                if features.BY_ID[row["id"]].suggest and row["id"] not in selected:
+                    args.feature_preferences[row["id"]] = 0
         args.previous_services = previous.get("services", {}) if previous else {}
         args.previous_omlx_version = previous.get("omlx_version") if previous else None
         args.previous_revisions = previous.get("revisions", {}) if previous else {}
+        if feature:
+            report.line("step", "Setting up selected features and checking Pi...")
+            env["PI_SETUP_BRIEF"] = "1"
         return apply_setup(args, code_root, modules, flags, {**env, **out.env}, out, gateway)
 
 
@@ -626,6 +683,8 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
     state["pi_jobs"] = pi_jobs
     freeflow_selection = getattr(args, "freeflow_selection", {"kind": "skip"})
     state["freeflow"] = freeflow_selection
+    if getattr(args, "feature_preferences", None):
+        state["feature_preferences"] = args.feature_preferences
     env = {**env, "PI_SETUP_CODE_ROOT": str(code_root), "PI_SHARED_AGENT_DIR": agent_dir}
     env.setdefault("PI_SHARED_BOOTSTRAP_LAUNCHERS", "1")
     env.setdefault("PI_SHARED_CLI_OUT", str(Path.home() / ".pi/launcher.json"))
@@ -669,7 +728,8 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
         run([ROOT / "install.sh", *flags], env=env)
         search_setup.configure(args.search_selection)
         pi_jobs_setup.configure(pi_jobs)
-        freeflow_setup.apply_setup(freeflow_selection, Path(agent_dir))
+        if getattr(args, "feature", None) in (None, "fresh"):
+            freeflow_setup.apply_setup(freeflow_selection, Path(agent_dir), expected=getattr(args, "desktop_snapshot", None))
     except (Exception, KeyboardInterrupt):
         pi_jobs_setup.restore(jobs_backup)
         # Keep retryable ownership for services the trusted component installers
@@ -716,6 +776,15 @@ def apply_setup(args, code_root, modules, flags, env, out, gateway=None):
     state["services"] = update_support.service_snapshot(modules, state["settings"], args.omlx)
     state["status"] = "module-checks-passed"
     write_state(state)
+    if getattr(args, "feature", None):
+        report.line("ok", "Setup complete. Module checks passed; sign-in and inference not tested.")
+        if args.feature == "fresh" and freeflow_selection["kind"] != "skip":
+            print("Open Freeflow, allow the macOS permissions, then run pi-shared freeflow check.")
+        if "direct" in args.model_access:
+            print("Start pi and use /login and /model. For ChatGPT: pi auth login openai")
+        if args.mode in {"local", "cloud", "both"}:
+            next_steps(args, code_root)
+        return 0
     report.table("Modules", module_rows(modules, getattr(args, "previous_revisions", {}), state["revisions"]))
     out.note("Authentication, local routing, inference and recovery readiness are separate from these module checks.")
     out.footer()
@@ -791,6 +860,7 @@ def read_state(allow_incomplete=False):
                 data[key] = {k: v for k, v in data[key].items() if k not in RETIRED_MODULES}
         for key in LEGACY_NO_ACCESS:
             data.pop(key, None)
+    features.validate_preferences(data.get("feature_preferences", {}))
     model_access.validate(data)
     if "search" in data:
         search_setup.validate_saved(data["search"])
@@ -952,7 +1022,7 @@ def update(args):
     verbose = getattr(args, "verbose", False)
     # The re-executed new CLI inherits the lock; its parent already showed the plan.
     reexec = args.modules_only and not args.plan and "PI_SHARED_UPDATE_LOCK_FD" in os.environ
-    if not reexec:
+    if not reexec and (args.plan or verbose):
         print("Update plan: retain saved modules, paths, models and preferences.")
         print("  Selected: " + ", ".join(data["modules"]))
         if data.get("search"):
@@ -971,7 +1041,8 @@ def update(args):
         print("  No LLM model downloads or provider calls. Affected services may restart; there is no whole-update rollback.")
         migrate_mcp(data["agent_dir"], dry_run=True)
     # Run once, including when a previous CLI re-execs this one after a package upgrade.
-    managed_jobs = (args.plan or args.modules_only) and pi_jobs_setup.update_advice(data, ROOT, plan=args.plan)
+    managed_jobs = (args.plan or args.modules_only) and pi_jobs_setup.update_advice(
+        data, ROOT, plan=args.plan, compact=not (verbose or args.plan))
     if args.plan:
         if managed_jobs:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SETUP_", "PI_SHARED_", "PI_JOBS_"))}
@@ -981,8 +1052,10 @@ def update(args):
             except (OSError, subprocess.CalledProcessError):
                 print("  ! pi-jobs: stable check unavailable; resolve any checkout warnings before updating.")
         return 0
-    if not reexec:
+    if not reexec and verbose:
         print()
+    elif not reexec and len(data["modules"]) > 1:
+        print("Updating saved features. Changed services may restart.")
     if platform.system() != "Darwin":
         raise RuntimeError("Updates currently support macOS only")
     with update_lock() as fd:
@@ -1032,27 +1105,25 @@ def update(args):
                 launcher = ROOT / "bin/pi-shared"
             os.set_inheritable(fd, True)
             env = {**os.environ, "PI_SHARED_UPDATE_LOCK_FD": str(fd)}
+            if getattr(args, "no_suggestions", False):
+                env["PI_SHARED_NO_SUGGESTIONS"] = "1"
             os.execve(launcher, [str(launcher), "update", "--modules-only", *(["--verbose"] if verbose else [])], env)
             return 0
         with report.Session(verbose) as out:
             repaired = update_support.repair_node(lambda command: run(command, quiet=not verbose))
             if repaired:
                 report.line("ok", f"Node runtime repaired: brew upgrade {repaired} (a shared library had moved ahead of it)")
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_SHARED_", "PI_SETUP_", "PI_LAUNCHER_", "MODEL_GATEWAY_", "GATEWAY_VISION_", "LOCAL_SEARCH_", "BROWSER_WORKER_", "WEBSEARCH_", "DECODO_", "MCP_PORT", "MCP_TAILNET_", "PI_JOBS_"))}
-            env.update(data["settings"])
+            env = saved_environment(data)
             env.update(service_env)
-            env.update(PI_SETUP_CODE_ROOT=data["code_root"], PI_SHARED_AGENT_DIR=data["agent_dir"],
-                       PI_SHARED_BOOTSTRAP_LAUNCHERS="1" if data.get("bootstrap_launchers") else "0",
-                       PI_SHARED_CLI_OUT=data.get("cli_file", str(Path.home() / ".pi/launcher.json")),
-                       PI_SETUP_REFRESH_LAUNCHERS="1" if data.get("launcher_refresh", True) else "0",
+            env.update(PI_SETUP_REFRESH_LAUNCHERS="1" if data.get("launcher_refresh", True) else "0",
                        PI_SETUP_INSTALLED_REVISIONS=json.dumps(data.get("revisions", {})
                            if not retry_modules and data.get("runtime_versions") == update_support.runtime_versions() else {}))
-            if "launchers_file" in data:
-                env["PI_SHARED_LAUNCHERS_OUT"] = data["launchers_file"]
-            env["PI_LAUNCHER_CONFIG"] = env["PI_SHARED_CLI_OUT"]
             data["cli_file"] = env["PI_SHARED_CLI_OUT"]
             data["settings"]["PI_SHARED_CLI_OUT"] = data["cli_file"]
             env.update(out.env)
+            if not verbose:
+                report.line("step", "Updating selected features and checking Pi...")
+                env["PI_SETUP_BRIEF"] = "1"
             installed = json.loads(env["PI_SETUP_INSTALLED_REVISIONS"])
             before = dict(data.get("revisions", {}))
             data.update(status="incomplete", operation="update", phase="modules")
@@ -1095,6 +1166,13 @@ def update(args):
             data["phase"] = "verified"
             write_state(data)
             unchanged = [m for m in data["modules"] if m != "pi-shared" and installed.get(m) == data["revisions"].get(m)]
+            if not verbose:
+                labels = {"pi-shared": "Extensions", "local_web_search": "Web search",
+                          "pi-jobs": "Scheduled jobs", "model-gateway": "Model Gateway"}
+                for key in data["modules"]:
+                    changed = data["revisions"].get(key) != before.get(key)
+                    report.line("ok", f"{labels[key]:<18} {'Updated' if changed else 'Up to date'}")
+                return 0
             report.table("Modules", module_rows(data["modules"], before, data["revisions"], unchanged))
             out.note("Authentication, local routing, inference and recovery readiness are separate from these module checks.")
             out.footer()
@@ -1103,6 +1181,121 @@ def update(args):
         report.line("ok", f"Packaged Pi {data['runtime_versions']['pi']}. Restart Pi sessions; check pi --version for shell overrides.")
     report.line("ok", "Update verified. Use pi models. Restart older shells to discard previously loaded launcher functions.")
     return 0
+
+
+def current_setup():
+    if not state_path().exists() and not state_path().is_symlink():
+        return None
+    return read_state(allow_incomplete=True)
+
+
+def configure(parser, data, key):
+    args = parser.parse_args(["setup"])
+    args.feature = key if data else "fresh"
+    args.expected = data
+    if key == "own":
+        args.search = "own"
+    return setup(args)
+
+
+def feature_action(parser, row, data, action):
+    key = row["id"]
+    if action in ("later", "dismiss"):
+        features.remember(data, key, action, read_state, write_state, update_lock)
+        print("Reminder set for next week." if action == "later" else "Suggestion dismissed. Manage it anytime with pi-shared features.")
+        return 0
+    if action == "status":
+        return status()
+    if action == "login":
+        print("Start pi, then use /login and /model. For ChatGPT: pi auth login openai")
+        return 0
+    if features.BY_ID[key].backend == "desktop":
+        return feature_menu.desktop_action(key, action, features.profile(data), update_lock)
+    return configure(parser, data, "own" if action == "own" else key)
+
+
+def run_update(parser, args):
+    # The package phase execs the new CLI. Offer features only after module
+    # verification, receipt commit and release of the inherited operation lock.
+    code = update(args)
+    if code or args.plan:
+        return code
+    if not args.verbose:
+        report.line("ok", "Update complete. Restart Pi to load changes.")
+        print("Module checks only. Use pi-shared status --verbose for details.")
+    if (not setup_menu.available() or args.no_suggestions
+            or os.environ.get("PI_SHARED_NO_SUGGESTIONS") == "1"):
+        return 0
+    try:
+        data = read_state()
+        for row in features.inventory(data):
+            if row["isNew"]:
+                action = feature_menu.offer(row)
+                if action:
+                    if feature_action(parser, row, data, action):
+                        report.line("warn", f"Update complete; optional {row['label']} setup failed. Retry: pi-shared features {row['id']}")
+                break
+    except (EOFError, KeyboardInterrupt):
+        print("Optional setup cancelled. Update complete.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        report.line("warn", f"Update complete; optional setup skipped: {exc}. Use pi-shared features.")
+    return 0
+
+
+def navigate(parser, start, target=None):
+    screen = start
+    while True:
+        data = current_setup()
+        rows = features.inventory(data)
+        if data and (data["status"] == "incomplete" or data["version"] != 2):
+            if data["version"] != 2:
+                choice = setup_menu.select("Older setup needs a one-time review", {"repair": "Review setup", "exit": "Exit"})
+                return setup(parser.parse_args(["setup"])) if choice == "repair" else 0
+            screen = "home"
+        if screen == "home":
+            screen = feature_menu.home(data, rows, VERSION)
+            if screen in (None, "exit"):
+                return 0
+        if screen == "setup":
+            if not data:
+                return configure(parser, None, "fresh")
+            screen = "features"
+        if screen == "advanced":
+            choices = {"guided": "Advanced setup", "help": "Show setup flags"}
+            if data:
+                choices.update(plan="Preview update", repair="Reapply saved setup", uninstall="Preview uninstall")
+            screen = setup_menu.select("Advanced", choices)
+        if screen in ("features", "connections"):
+            key = target or feature_menu.select_feature(rows, screen == "connections")
+            if key:
+                row = next((r for r in rows if r["id"] == key), None)
+                if not row:
+                    raise RuntimeError(f"{key} is not available on this system.")
+                action = setup_menu.select(f"{row['label']}   /   {row['status']}", feature_menu.actions(row, data),
+                                           details=row["description"])
+                if action == "connections":
+                    screen, target = "connections", None
+                    continue
+                if action:
+                    return feature_action(parser, row, data, action)
+                if not target:
+                    continue
+        elif screen in ("update", "plan"):
+            command = "update" if data else "setup"
+            args = parser.parse_args([command, *(["--plan"] if screen == "plan" else [])])
+            return run_update(parser, args) if data else setup(args)
+        elif screen == "status":
+            return status()
+        elif screen in ("guided", "repair"):
+            return setup(parser.parse_args(["setup", *(["--guided"] if screen == "guided" else [])]))
+        elif screen == "uninstall":
+            import teardown
+            return teardown.uninstall(parser.parse_args(["uninstall", "--plan"]), read_state, state_path, update_lock)
+        elif screen == "help":
+            parser.parse_args(["setup", "--help"])
+        if start != "home":
+            return 0
+        screen = "home"
 
 
 def main():
@@ -1129,11 +1322,12 @@ def main():
   Scheduled agent jobs   setup --pi-jobs local / <server URL> / skip
   Omnigent checks        setup --with-omnigent (checks only, not installation)
   Recovery guidance      setup --recovery guide (no installation)
-  Guided choices         setup --guided
+  Feature manager        pi-shared features [FEATURE]
 
 Start here:
   pi-shared setup --plan                 Preview choices; no changes
-  pi-shared setup --guided               Choose interactively, then approve
+  pi-shared setup                        Choose features and approve
+  pi-shared setup --guided               Advanced questionnaire
   pi-shared setup -h                     All setup flags and examples
 
 Maintain your installation:
@@ -1148,8 +1342,13 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.84")
+    parser.add_argument("--version", action="version", version=f"pi-shared setup {VERSION}")
     commands = parser.add_subparsers(dest="command", required=True, title="Commands", metavar="<command>")
+    f = commands.add_parser("features", help="Manage features or show the offline inventory")
+    f.add_argument("feature", nargs="?", choices=tuple(features.BY_ID), metavar="FEATURE",
+                   help=", ".join(features.BY_ID))
+    f.add_argument("--json", action="store_true", help="Read-only feature inventory")
+    f.add_argument("--agent-dir", help="Absolute profile directory for --json desktop inventory")
     commands.add_parser("freeflow", help="Freeflow.app desktop integration and updater ownership")
     commands.add_parser("desktop", help="Switch active desktop controller (freeflow, peekaboo, none)")
     commands.add_parser("peekaboo", help="Standalone opt-in native macOS CLI: plan, status, apply, check")
@@ -1161,7 +1360,7 @@ Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 Resolve explicit flags, then saved settings, then fresh defaults:
 direct providers; search skipped; no Omnigent/recovery checks.
 Use --plan first. Terminal setup asks for approval; scripts need --yes.
---guided opens menus; remote selection asks only for missing connection inputs.""",
+Bare setup opens a feature checklist. --guided opens advanced menus.""",
         epilog="""Examples (run separately; substitute your endpoints and private file paths):
   Minimal native-provider setup:
     pi-shared setup --with direct --plan
@@ -1203,7 +1402,7 @@ Use --plan first. Terminal setup asks for approval; scripts need --yes.
 
 Apply and verify:
   Replace --plan with --yes after review, or omit --plan for terminal approval.
-  pi-shared setup --guided               Optional menus, then plan approval
+  pi-shared setup --guided               Advanced menus, then plan approval
   pi-shared setup --with existing-gateway
                                         Prompts for connection and approval
   pi-shared status                       Selected module checks, not inference
@@ -1280,6 +1479,7 @@ Safety and prerequisites:
     u.add_argument("--plan", action="store_true", help="Read-only saved update plan")
     u.add_argument("--modules-only", action="store_true", help="Update selected modules without upgrading the owning CLI/runtime")
     u.add_argument("--verbose", action="store_true", help=VERBOSE_HELP)
+    u.add_argument("--no-suggestions", action="store_true", help="Skip optional feature offers, even in a terminal")
     s = commands.add_parser("status", help="Run doctor for the last successfully selected modules (executes trusted extension checks)")
     s.add_argument("--require-omnigent", action="store_true", help="Also check native-Pi prerequisites without changing the saved selection")
     s.add_argument("--verbose", action="store_true", help="Show every check and its command output (default: one summary line)")
@@ -1287,14 +1487,37 @@ Safety and prerequisites:
     p.add_argument("--plan", action="store_true", help="Show exact actions and retained state without changes")
     p.add_argument("--yes", action="store_true", help="Apply teardown, including stopping recorded shared services")
     p.add_argument("--archive-config", action="store_true", help="Also detach gateway model entries/catalog links; preserve other providers and gateway source configuration")
-    args = parser.parse_args()
+    args = parser.parse_args() if len(sys.argv) > 1 else None
     try:
+        if args is None:
+            if not setup_menu.available():
+                parser.print_help()
+                return 0
+            return navigate(parser, "home")
+        if args.command == "features":
+            if args.agent_dir and (not args.json or not safe_path(args.agent_dir)):
+                parser.error("--agent-dir requires --json and an absolute path")
+            if args.json and args.feature:
+                parser.error("--json lists all features and cannot be combined with FEATURE")
+            if args.json or not setup_menu.available():
+                if args.feature:
+                    setup_menu.require_terminal()
+                rows = features.inventory(current_setup(), Path(args.agent_dir) if args.agent_dir else None)
+                if args.json:
+                    print(json.dumps({"schemaVersion": 1, "features": rows}))
+                else:
+                    report.table("Features", [(row["label"], row["status"], "New" if row["isNew"] else "") for row in rows])
+                return 0
+            return navigate(parser, "features", args.feature)
         if args.command == "uninstall":
             import teardown
             return teardown.uninstall(args, read_state, state_path, update_lock)
         if args.command == "setup":
+            if len(sys.argv) == 2:
+                setup_menu.require_terminal()
+                return navigate(parser, "setup")
             return setup(args)
-        return update(args) if args.command == "update" else status(args.require_omnigent, args.verbose)
+        return run_update(parser, args) if args.command == "update" else status(args.require_omnigent, args.verbose)
     except (EOFError, KeyboardInterrupt):
         print("\nCancelled; completed actions, if any, were not rolled back.", file=sys.stderr)
         return 130

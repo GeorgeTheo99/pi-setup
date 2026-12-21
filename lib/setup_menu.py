@@ -11,8 +11,17 @@ def _wrap(text, width):
     return textwrap.wrap(json.dumps(text, ensure_ascii=True)[1:-1], width, drop_whitespace=False)
 
 
+def can_prompt():
+    return (sys.stdin.isatty() and sys.stdout.isatty()
+            and os.environ.get("CI", "").lower() in ("", "0", "false"))
+
+
+def available():
+    return can_prompt() and os.environ.get("TERM") not in (None, "", "dumb")
+
+
 def require_terminal():
-    if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get("TERM", "dumb") == "dumb":
+    if not available():
         raise RuntimeError("--guided needs an interactive terminal with TERM set. Use setup --help for flags and --plan to preview.")
 
 
@@ -20,8 +29,20 @@ def choose(question, choices):
     return _menu(question, choices, multiple=False)
 
 
-def choose_many(question, choices, *, conflicts=()):
-    return _menu(question, choices, multiple=True, conflicts=conflicts)
+def choose_many(question, choices, *, conflicts=(), selected=()):
+    return _menu(question, choices, multiple=True, conflicts=conflicts, selected=selected)
+
+
+def select(question, choices, *, details=None):
+    """Navigation, not approval: Escape goes back without changing anything."""
+    try:
+        return _menu(question, choices, multiple=False, details=details, back=True)
+    except Back:
+        return None
+
+
+class Back(Exception):
+    pass
 
 
 def confirm(plan):
@@ -29,7 +50,7 @@ def confirm(plan):
                  multiple=False, details=plan) == "yes"
 
 
-def _menu(question, choices, *, multiple, conflicts=(), details=None):
+def _menu(question, choices, *, multiple, conflicts=(), details=None, selected=(), back=False):
     require_terminal()
     # CLI/help/plan paths do not require curses or a terminal database.
     try:
@@ -37,20 +58,18 @@ def _menu(question, choices, *, multiple, conflicts=(), details=None):
     except ImportError:
         raise RuntimeError("Keyboard menus require Python curses. Use setup flags instead; see setup --help.") from None
     try:
-        result = curses.wrapper(_screen, question, choices, multiple, conflicts, curses, details)
+        return curses.wrapper(_screen, question, choices, multiple, conflicts, curses, details, selected, back)
     except curses.error:
         raise RuntimeError("Could not display keyboard menus. Use setup flags instead; see setup --help.") from None
-    labels = [choices[key] for key in result] if multiple else [choices[result]]
-    print(question + " " + ("; ".join(labels) or "Keep saved selections"))
-    return result
 
 
-def _screen(screen, question, choices, multiple, conflicts, curses, details=None):
+def _screen(screen, question, choices, multiple, conflicts, curses, details=None, initial=(), back=False):
     keys = list(choices)
     if not keys:
         return [] if multiple else None
-    selected = set()
+    selected = set(initial).intersection(keys)
     focus = 0
+    first = 0
     scroll = 0
     screen.keypad(True)
     screen.clear()  # Repaint after returning from a previous menu/text prompt.
@@ -66,20 +85,27 @@ def _screen(screen, question, choices, multiple, conflicts, curses, details=None
         heading = _wrap(question, width - 2)
         help_lines = _wrap(
             "Up/Down: move | Space: toggle | Enter: continue | Esc: cancel" if multiple else
-            "Up/Down: move | Enter: select | Esc: cancel", width - 2)
-        if details is not None:
-            help_lines += _wrap("PgUp/PgDn: scroll plan | Home/End: first/last page. Text uses JSON escapes.", width - 2)
+            "Up/Down: move | Enter: select | Esc: " + ("back" if back else "cancel"), width - 2)
         rows = []
         for key in keys:
             prefix = ("[x] " if key in selected else "[ ] ") if multiple else ""
             rows.append(_wrap(prefix + choices[key], width - 4))
-        available = height - len(heading) - len(help_lines) - sum(map(len, rows)) - 3
-        if available < (3 if details is not None else 0):
+        detail_lines = [wrapped for line in (details or "").rstrip("\n").split("\n")
+                        for wrapped in (_wrap(line, width - 2) or [""])] if details else []
+        budget = height - len(heading) - len(help_lines) - 3
+        available = budget - sum(map(len, rows))
+        paged = bool(detail_lines) and len(detail_lines) + 1 > available
+        if paged:
+            help_lines += _wrap("PgUp/PgDn: scroll | Home/End: first/last. Text uses JSON escapes.", width - 2)
+            available = height - len(heading) - len(help_lines) - sum(map(len, rows)) - 3
+        if (details and available < 2) or budget < max(map(len, rows)):
             raise RuntimeError("Terminal too small for --guided. Resize or use setup flags; see setup --help.")
-        detail_lines = [wrapped for line in (details or "").split("\n")
-                        for wrapped in (_wrap(line, width - 2) or [""])]
-        page_size = available - 1
-        max_scroll = max(0, len(detail_lines) - page_size) if details is not None else 0
+        if not details:
+            first = min(first, focus)
+            while sum(map(len, rows[first:focus + 1])) > budget:
+                first += 1
+        page_size = max(1, available - 1)
+        max_scroll = max(0, len(detail_lines) - page_size)
         scroll = min(scroll, max_scroll)
         screen.erase()
         line = 0
@@ -91,9 +117,12 @@ def _screen(screen, question, choices, multiple, conflicts, curses, details=None
             for text in detail_lines[scroll:scroll + page_size]:
                 screen.addstr(line, 0, text)
                 line += 1
-            screen.addstr(line, 0, f"Plan lines {scroll + 1}-{min(scroll + page_size, len(detail_lines))}/{len(detail_lines)}")
+            if paged:
+                screen.addstr(line, 0, f"Lines {scroll + 1}-{min(scroll + page_size, len(detail_lines))}/{len(detail_lines)}")
             line += 1
-        for index, wrapped in enumerate(rows):
+        for index, wrapped in enumerate(rows[first:], first):
+            if line + len(wrapped) + len(help_lines) >= height:
+                break
             for part, text in enumerate(wrapped):
                 marker = "> " if index == focus and part == 0 else "  "
                 screen.addstr(line, 0, marker + text,
@@ -104,6 +133,8 @@ def _screen(screen, question, choices, multiple, conflicts, curses, details=None
             screen.addstr(line, 0, text)
         screen.refresh()
         key = screen.getch()
+        if back and key == 27:
+            raise Back
         if key in (27, 3, 4):  # Escape, Ctrl-C, Ctrl-D
             raise KeyboardInterrupt
         if details is not None and key in (curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_HOME, curses.KEY_END):
