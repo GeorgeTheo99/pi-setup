@@ -275,8 +275,18 @@ def repair_node(run):
 
 
 def runtime_versions():
-    return {name: subprocess.check_output([name, "--version"], text=True, timeout=10).strip()
-            for name in ("node", "python3", "uv")}
+    versions = {name: subprocess.check_output([name, "--version"], text=True, timeout=10).strip()
+                for name in ("node", "python3", "uv")}
+    root = Path(__file__).resolve().parents[1]
+    if (root / "homebrew.json").is_file():
+        # Verify the owned runtime, never a personal pi wrapper on PATH.
+        expected = json.loads((root / "runtime/package.json").read_text())["dependencies"]["@earendil-works/pi-coding-agent"]
+        actual = subprocess.check_output([str(root.parent / "bin/pi-upstream"), "--version"],
+                                         text=True, timeout=10).strip()
+        if actual != expected:
+            raise RuntimeError(f"Packaged Pi version does not match {expected}; run brew reinstall pi-shared")
+        versions["pi"] = actual
+    return versions
 
 
 def revisions(root, modules):

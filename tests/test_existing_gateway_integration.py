@@ -82,7 +82,7 @@ def test_real_shared_remote_setup_rerun_update_and_status(isolated, monkeypatch,
         config = Path(receipt["cli_file"])
         models = home / "gateway-profile/models.json"
         original = (config.read_bytes(), models.read_bytes())
-        # Re-run from saved connection and paths, then update/status offline.
+        # Each setup reads the catalog; update syncs it and status probes it.
         monkeypatch.delenv("PI_SETUP_CODE_ROOT")
         monkeypatch.delenv("PI_SHARED_CLI_OUT")
         monkeypatch.delenv("PI_SHARED_MODELS_OUT")
@@ -91,7 +91,7 @@ def test_real_shared_remote_setup_rerun_update_and_status(isolated, monkeypatch,
         assert cli.update(update_args(modules_only=True)) == 0
         assert cli.status() == 0
         assert (config.read_bytes(), models.read_bytes()) == original
-        assert requests == [(f"{prefix}/v1/models/canonical", "Bearer fixture-only-token")] * 2
+        assert requests == [(f"{prefix}/v1/models/canonical", "Bearer fixture-only-token")] * 4
         assert cli.read_state()["external_gateway"] == receipt["external_gateway"]
         assert (home / ".local/bin/pi-gateway").resolve() == shared / "bin/pi-gateway"
     finally:

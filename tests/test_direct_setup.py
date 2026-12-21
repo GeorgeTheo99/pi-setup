@@ -297,6 +297,8 @@ def test_real_shared_direct_setup_rerun_refresh_update_status(isolated, monkeypa
     (modules / "pi-shared").symlink_to(shared, target_is_directory=True)
     agent = home / "native-profile"
     agent.mkdir()
+    (agent / "models-store.json").write_text(json.dumps({"openai-codex": {"models": [
+        {"id": "gpt-6-astra", "type": "chat", "contextWindow": 272000}]}}))
     native = {"auth.json": '{"test-provider":{"type":"api_key","key":"synthetic-only"}}',
               "models.json": '{"providers":{}}'}
     for name, content in native.items():
@@ -339,7 +341,7 @@ def test_real_shared_direct_setup_rerun_refresh_update_status(isolated, monkeypa
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
         selected = json.loads((agent / "models.json").read_text())
-        assert {item["contextWindow"] for item in selected["providers"]["openai-codex"]["modelOverrides"].values()} == {272000}
+        assert {item["contextWindow"] for item in selected["providers"]["openai"]["modelOverrides"].values()} == {272000}
     for key in overrides:
         monkeypatch.delenv(key)
     cli.setup(options(mode="direct"))
@@ -351,8 +353,8 @@ def test_real_shared_direct_setup_rerun_refresh_update_status(isolated, monkeypa
     assert not (home / ".pi-omlx").exists()
     assert (agent / "auth.json").read_text() == native["auth.json"]
     models = json.loads((agent / "models.json").read_text())
-    assert set(models["providers"]) == {"openai-codex"}
-    assert {v["contextWindow"] for v in models["providers"]["openai-codex"]["modelOverrides"].values()} == (
+    assert set(models["providers"]) == {"openai"}
+    assert {v["contextWindow"] for v in models["providers"]["openai"]["modelOverrides"].values()} == (
         {272000} if enabled == "1" else {872000})
     settings = json.loads((agent / "settings.json").read_text())
     assert settings["defaultProvider"] == "test-provider" and settings["defaultModel"] == "keep-native"

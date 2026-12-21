@@ -454,8 +454,13 @@ def test_real_shared_grouped_models_through_package_bootstrap(env, mode):
         filtered = run(env, "models", "--" + group, "--json")
         assert filtered.returncode == 0, filtered.stderr
         assert json.loads(filtered.stdout)["models"] == [r for r in data["models"] if r["group"] == group]
-    assert "Route: openai-codex/" in run(env, "models", "--verbose").stdout
-    assert "openai\topenai-codex/" in run(env, "--launcher-list").stdout
+    profile = env["home"] / ("native" if mode == "direct" else ".pi/agent")
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "settings.json").write_text(json.dumps({"defaultProvider": "openai", "defaultModel": "gpt-6-sol"}))
+    assert "Route: openai/" in run(env, "models", "--verbose").stdout
+    assert "openai\topenai/" in run(env, "--launcher-list").stdout
+    assert "pi --provider openai" in run(env, "openai", "--default").stderr
+    (profile / "auth.json").write_text('{"openai":{"type":"oauth"}}')
     assert run(env, "openai", "--default").returncode == 0
     defaults = json.loads(run(env, "models", "--json").stdout)
     assert [r["alias"] for r in defaults["models"] if r["default"]] == ["openai"]
