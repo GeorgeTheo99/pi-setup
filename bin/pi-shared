@@ -215,7 +215,7 @@ def guidance(args, code_root):
     if args.mode == "direct":
         print("Native providers: run pi, then /login (or configure a supported provider key) and /model.")
         print("Use pi --provider <provider> --model <model-id> for explicit selection; native Pi owns authentication and model settings.")
-        print("Only the existing OpenAI direct shortcut is provided when enabled; other native providers use stock Pi.")
+        print("For ChatGPT, run pi auth login openai in your terminal before starting Pi.")
         print("No gateway catalog/profile or oMLX is configured. Authentication and inference NOT verified.")
     if args.mode in {"cloud", "both"}:
         print("Gateway-enabled cloud setup: onboard gateway providers separately; Pi /login and /model also remain available.")
@@ -1099,6 +1099,8 @@ def update(args):
             out.note("Authentication, local routing, inference and recovery readiness are separate from these module checks.")
             out.footer()
     print()
+    if "pi" in data["runtime_versions"]:
+        report.line("ok", f"Packaged Pi {data['runtime_versions']['pi']}. Restart Pi sessions; check pi --version for shell overrides.")
     report.line("ok", "Update verified. Use pi models. Restart older shells to discard previously loaded launcher functions.")
     return 0
 
@@ -1146,7 +1148,7 @@ Provider login, gateway onboarding and model downloads are separate steps.
 After setup: pi (use /login and /model); pi models lists configured routes.
 Docs: https://github.com/GeorgeTheo99/pi-setup#readme
 """)
-    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.83")
+    parser.add_argument("--version", action="version", version="pi-shared setup 0.1.84")
     commands = parser.add_subparsers(dest="command", required=True, title="Commands", metavar="<command>")
     commands.add_parser("freeflow", help="Freeflow.app desktop integration and updater ownership")
     commands.add_parser("desktop", help="Switch active desktop controller (freeflow, peekaboo, none)")

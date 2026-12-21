@@ -240,6 +240,22 @@ def test_homebrew_update_is_compact_unless_verbose(saved, monkeypatch, tmp_path,
     assert "pi-shared package pi-shared is current" in capsys.readouterr().out
 
 
+def test_runtime_versions_verify_owned_pi_not_path(tmp_path, monkeypatch):
+    root = tmp_path / "libexec"
+    (root / "runtime").mkdir(parents=True)
+    (root / "homebrew.json").write_text("{}")
+    (root / "runtime/package.json").write_text('{"dependencies":{"@earendil-works/pi-coding-agent":"1.8.0"}}')
+    monkeypatch.setattr(cli.update_support, "__file__", str(root / "lib/update_support.py"))
+    stock = str(tmp_path / "bin/pi-upstream")
+    version = "1.8.0"
+    monkeypatch.setattr(cli.subprocess, "check_output",
+                        lambda cmd, **kw: version if cmd == [stock, "--version"] else "other")
+    assert cli.update_support.runtime_versions()["pi"] == version
+    version = "1.5.0"
+    with pytest.raises(RuntimeError, match="Packaged Pi version"):
+        cli.update_support.runtime_versions()
+
+
 def test_quiet_run_hides_success_and_replays_failure(capfd):
     cli.run([sys.executable, "-c", "print('DETAIL')"], quiet=True)
     assert "DETAIL" not in capfd.readouterr().out

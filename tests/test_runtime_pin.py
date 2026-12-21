@@ -9,12 +9,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "@earendil-works/pi-coding-agent"
-VERIFIED_PI = "1.5.0"
-# Installed from registry.npmjs.org with a fresh cache on 2026-11-09: macOS arm64,
-# Node 26.12.1, npm 11.20.0; 123 installed, no optional or nonoptional omissions
-# or version mismatches. Locked with --before=2026-11-02T12:00:00Z, so every
-# package is at least seven days old.
-VERIFIED_LOCK_SHA256 = "6c449f21d20d33c5756989b0fb229f48e9f541f5a06acb4c239afa604b60156c"
+VERIFIED_PI = "1.8.0"
+# Cold npm ci --ignore-scripts from registry.npmjs.org at 2026-12-21T04:48Z:
+# macOS arm64, Node 26.15.1, npm 11.21.3. All 130 locked packages installed,
+# no omissions or mismatches. Resolved with --before=2026-12-04T00:00:00Z.
+VERIFIED_LOCK_SHA256 = "d52b9f3515b93100a5219cf58dcc833fc70dd009b6346a6981aa717fe83abcef"
 
 
 def test_runtime_manifest_pins_one_verified_version():
@@ -29,4 +28,5 @@ def test_runtime_lock_matches_verified_dependency_snapshot():
     assert lock["lockfileVersion"] == 3
     assert lock["packages"][""]["dependencies"] == {PACKAGE: VERIFIED_PI}
     assert lock["packages"][f"node_modules/{PACKAGE}"]["version"] == VERIFIED_PI
+    assert lock["packages"]["node_modules/@earendil-works/pi-ai"]["version"] == VERIFIED_PI
     assert hashlib.sha256(content).hexdigest() == VERIFIED_LOCK_SHA256

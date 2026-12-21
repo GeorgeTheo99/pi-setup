@@ -25,6 +25,15 @@ Use `pi-shared update --plan` or `--modules-only` for managed update options.
 Homebrew owns the pinned runtime; never use global npm to mutate it. Updates
 install the latest published package, not necessarily the latest npm Pi version.
 
+Package **0.1.84** promotes the pinned runtime from Pi **1.5.0** to **1.8.0**.
+The updater verifies the Homebrew-owned executable against the package pin and
+records its version alongside Node, Python and uv. Restart Pi after updating.
+If `pi --version` differs from the reported version, check `type -a pi` for
+shell functions or local wrappers. For ChatGPT, `pi auth login openai` now
+works in the terminal even if a previous default blocks session startup.
+Extension authors: rendered lines are now read-only. Custom OpenRouter
+chat-completions image models use `openrouter-chat-images`.
+
 Package **0.1.83** adds **Freeflow** (`com.gtlabs.freeflow`, `GeorgeTheo99/freeflow`)
 as the default macOS desktop controller for fresh `pi-shared setup` (`--no-freeflow` to
 opt out; existing Peekaboo setups are preserved). When installed or adopted via

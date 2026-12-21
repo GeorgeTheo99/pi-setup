@@ -16,6 +16,7 @@ SHARED="$(cd "$1" && pwd)"
 REF="$(git -C "$SHARED" rev-parse --verify HEAD)"
 [ -x "$SHARED/bin/pi-launch" ] || { echo "Not a pi-shared checkout (no bin/pi-launch)" >&2; exit 2; }
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/pi-shared-minimal.XXXXXX")"
+STAGE="$(cd "$STAGE" && pwd -P)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/setup" "$STAGE/home" "$STAGE/tmp" "$STAGE/runtime" "$STAGE/bin"
 # Match the packaged Python dependency; never rely on an unrelated ambient ABI.
@@ -49,13 +50,26 @@ env -i HOME="$STAGE/home" TMPDIR="$STAGE/tmp" \
     stage="$1"
     (cd "$stage/runtime" && npm ci --ignore-scripts --no-audit --no-fund)
     # New setups always opt into the unified CLI at ~/.pi/launcher.json.
-    "$stage/setup/bin/pi-shared" setup --mode "$SETUP_MODE" --without-browser --yes
+    "$stage/setup/bin/pi-shared" setup --mode "$SETUP_MODE" --without-browser --no-freeflow --yes
     "$stage/setup/bin/pi-shared" status
     # Exercise the actual packaged dispatcher without a model request.
     export PI_UPSTREAM_BIN="$stage/runtime/node_modules/.bin/pi"
     "$stage/setup/bin/pi" --version
     "$stage/setup/bin/pi" models
+    "$stage/setup/bin/pi" auth --help | grep -F "pi auth login"
+    "$stage/setup/bin/pi" mcp list
+    # Only metadata in this disposable profile. No sign-in or inference.
+    python3 - <<PY
+import json
+from pathlib import Path
+agent = Path.home() / ".pi/agent"
+(agent / "auth.json").write_text(json.dumps({"openai": {"type": "oauth"}}))
+(agent / "models-store.json").write_text(json.dumps({"openai-codex": {"models": [
+    {"id": "gpt-6-astra", "type": "chat", "contextWindow": 272000}]}}))
+PY
     "$stage/setup/bin/pi" openai --default
+    # Saving a default exits before the normal launch-time context refresh.
+    "$stage/setup/bin/pi" openai --set-context=max
     cli="$HOME/.pi/launcher.json"
     launch="$HOME/.local/share/pi-shared/modules/pi-shared/bin/pi-launch"
     # --launcher-check / --launcher-refresh / --launcher-list are read-only or
@@ -89,22 +103,29 @@ if os.environ["SETUP_MODE"] == "direct":
     assert "--direct-only" in config["generation"]["args"], config
     assert not (home / ".pi-omlx").exists(), "direct setup created a gateway profile"
     native = json.loads((home / ".pi/agent/models.json").read_text())
-    assert set(native["providers"]) == {"openai-codex"}, native
-    assert all(v["contextWindow"] == 872000 for v in native["providers"]["openai-codex"]["modelOverrides"].values()), native
+    assert native["providers"]["openai"]["modelOverrides"]["gpt-6-astra"]["contextWindow"] == 872000
     assert not (Path(receipt["code_root"]) / "model-gateway").exists(), "gateway installed in direct mode"
 PY
+    check_context() {
+      python3 - "$1" <<PY
+import json, sys
+from pathlib import Path
+models = json.loads((Path.home() / ".pi/agent/models.json").read_text())
+assert models["providers"]["openai"]["modelOverrides"]["gpt-6-astra"]["contextWindow"] == int(sys.argv[1])
+PY
+    }
     if [ "$SETUP_MODE" = direct ]; then
       "$stage/setup/bin/pi" openai --set-context=standard
-      python3 -c '\''import json,pathlib; p=pathlib.Path.home()/".pi/agent/models.json"; v=json.loads(p.read_text())["providers"]["openai-codex"]["modelOverrides"]; assert len(v)==6 and all(m["contextWindow"]==272000 for m in v.values())'\''
+      check_context 272000
     fi
     # Bare pi update must use the owning setup updater, not stock self-update.
     "$stage/setup/bin/pi" update </dev/null
     "$stage/setup/bin/pi-shared" update --modules-only </dev/null
     "$stage/setup/bin/pi-shared" status
     if [ "$SETUP_MODE" = direct ]; then
-      python3 -c '\''import json,pathlib; p=pathlib.Path.home()/".pi/agent/models.json"; v=json.loads(p.read_text())["providers"]["openai-codex"]["modelOverrides"]; assert len(v)==6 and all(m["contextWindow"]==272000 for m in v.values())'\''
+      check_context 272000
       "$stage/setup/bin/pi" openai --set-context=max
-      python3 -c '\''import json,pathlib; p=pathlib.Path.home()/".pi/agent/models.json"; v=json.loads(p.read_text())["providers"]["openai-codex"]["modelOverrides"]; assert len(v)==6 and all(m["contextWindow"]==872000 for m in v.values())'\''
+      check_context 872000
     fi
     # The offline management flags still work after the update-driven refresh.
     PI_LAUNCHER_CONFIG="$HOME/.pi/launcher.json" "$launch" --launcher-check
